@@ -90,6 +90,10 @@ Insights can also be written by hand ("Write insight" in a class's insights sect
 to record a reproduction or a decision that subsequent analysis sessions are to build upon; they are
 stored alongside the LLM-generated ones and are offered to the LLM in the same way.
 
+Selecting a class updates the URL (for example, `?class=42`). Refreshing or opening that URL restores
+its details, even if the class is outside the current list filters. Back and Forward revisit prior
+selections. The time-window and version filters are not stored in the URL.
+
 ### Backfills
 
 Data recorded before the respective field existed is enriched by

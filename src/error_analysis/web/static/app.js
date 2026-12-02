@@ -174,7 +174,7 @@ class ClassListView {
 
     /**
      * Highlights the row of the given class as selected.
-     * @param {number} classId the id of the selected class
+     * @param {?number} classId the id of the selected class, or null to clear the highlight
      */
     markSelected(classId) {
         this._$tbody.find("tr").removeClass("selected");
@@ -429,6 +429,14 @@ class ClassDetailView {
                 detail.manually_created ? "Class description" : "Fingerprint signature",
                 $("<pre>").addClass("code-block").text(detail.signature)))
             .append(this._buildMembersSection(detail.members));
+    }
+
+    /**
+     * Replaces the details with a loading, empty-selection, or error message.
+     * @param {string} message the message to display
+     */
+    showMessage(message) {
+        this._$pane.empty().append($("<p>").addClass("empty").text(message));
     }
 
     /**
@@ -690,12 +698,53 @@ class VersionFilter {
     }
 }
 
+/** Synchronizes the selected equivalence class with the URL and browser history. */
+class ClassSelectionLocation {
+    /**
+     * @param {function(?number): void} onSelect invoked with the class id, or null for no selection
+     */
+    constructor(onSelect) {
+        this._onSelect = onSelect;
+    }
+
+    /** Restores the selection on startup and on Back/Forward navigation. */
+    start() {
+        window.addEventListener("popstate", () => this._onSelect(this._selectedClassId()));
+        this._onSelect(this._selectedClassId());
+    }
+
+    /**
+     * Records and opens a selection without reloading the document.
+     * @param {number} classId the id of the selected class
+     */
+    select(classId) {
+        // preserve the mount path and unrelated URL state
+        if (classId !== this._selectedClassId()) {
+            const url = new URL(window.location.href);
+            url.searchParams.set("class", String(classId));
+            window.history.pushState(null, "", url);
+        }
+
+        // display the selection even when the same item is selected again
+        this._onSelect(classId);
+    }
+
+    /** @returns {?number} the valid class id in the URL, or null if absent or malformed */
+    _selectedClassId() {
+        const value = new URL(window.location.href).searchParams.get("class");
+        if (value === null || !/^[1-9]\d*$/.test(value)) return null;
+        const classId = Number(value);
+        return Number.isSafeInteger(classId) ? classId : null;
+    }
+}
+
 /** Wires the views together and drives data loading. */
 class App {
     constructor() {
         this._api = new ApiClient();
         this._overlay = new ReportOverlay($("#report-overlay"));
-        this._listView = new ClassListView($("#class-rows"), $("#list-empty"), $("#class-count"), (classId) => this._selectClass(classId));
+        this._selectionLocation = new ClassSelectionLocation((classId) => this._selectClass(classId));
+        this._listView = new ClassListView($("#class-rows"), $("#list-empty"), $("#class-count"), (classId) => this._selectionLocation.select(classId));
         this._detailView = new ClassDetailView(
             $("#detail-pane"),
             this._api,
@@ -705,12 +754,14 @@ class App {
         this._$windowDays = $("#window-days");
         this._versionFilter = new VersionFilter($("#version-filter"), this._api);
         this._selectedClassId = null;
+        this._selectionRequest = 0;
     }
 
     /** Starts the application. */
     start() {
         this._$windowDays.on("change", () => this._loadWindow());
         $("#version-filter").on("change", () => this._loadClasses());
+        this._selectionLocation.start();
         this._loadWindow();
     }
 
@@ -736,12 +787,32 @@ class App {
 
     /**
      * Loads and renders the details of the given class.
-     * @param {number} classId the id of the selected class
+     * @param {?number} classId the id of the selected class, or null to clear the selection
      */
     _selectClass(classId) {
+        // invalidate earlier detail requests and clear the previous selection's content
+        const request = ++this._selectionRequest;
         this._selectedClassId = classId;
         this._listView.markSelected(classId);
-        this._api.getClass(classId).then((detail) => this._detailView.render(detail));
+        this._overlay.hide();
+        if (classId === null) {
+            this._detailView.showMessage("Select an equivalence class to inspect its signature, insights, and member reports.");
+            return;
+        }
+
+        // load the class directly, including classes outside the current list filters
+        this._detailView.showMessage(`Loading class #${classId}…`);
+        this._api.getClass(classId).then(
+            (detail) => {
+                if (request === this._selectionRequest) this._detailView.render(detail);
+            },
+            (error) => {
+                if (request !== this._selectionRequest) return;
+                this._detailView.showMessage(error.status === 404
+                    ? `Class #${classId} was not found. Select another class from the list.`
+                    : `Could not load class #${classId}. Refresh the page or select it again to retry.`);
+            }
+        );
     }
 
     /** Reloads the currently selected class and the list, reflecting modifications made to the class. */
