@@ -11,9 +11,10 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, create_engine, event, func, inspect, select, text, update
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, create_engine, event, func, inspect, select, update
 from sqlalchemy.engine import Dialect
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
+from sqlalchemy.schema import CreateColumn
 from sqlalchemy.types import TypeDecorator
 
 from error_analysis.fingerprint.algorithm import Fingerprint
@@ -167,8 +168,9 @@ class SqlAnalysisRepository(AnalysisRepository):
         Adds columns and indexes that the schema defines but an existing database lacks.
 
         Tables that already exist are left untouched by the schema creation, so databases created by
-        an earlier version of the schema are brought up to date here. Only nullable columns can be
-        added in this manner, which suffices for the columns introduced so far.
+        an earlier version of the schema are brought up to date here. Column definitions retain
+        database defaults and nullability and must satisfy the database's ADD COLUMN restrictions.
+        Existing column definitions are not changed.
         """
         # add the columns absent from the existing tables
         inspector = inspect(self._engine)
@@ -176,10 +178,11 @@ class SqlAnalysisRepository(AnalysisRepository):
             existing_columns = {column["name"] for column in inspector.get_columns(table.name)}
             for column in table.columns:
                 if column.name not in existing_columns:
-                    column_type = column.type.compile(self._engine.dialect)
+                    column_definition = CreateColumn(column).compile(dialect=self._engine.dialect)
+                    table_name = self._engine.dialect.identifier_preparer.format_table(table)
                     log.info("Adding missing column %s.%s to the database schema", table.name, column.name)
                     with self._engine.begin() as connection:
-                        connection.execute(text(f"ALTER TABLE {table.name} ADD COLUMN {column.name} {column_type}"))
+                        connection.exec_driver_sql(f"ALTER TABLE {table_name} ADD COLUMN {column_definition}")
 
         # create the indexes covering columns that were added after their table's creation
         with self._engine.begin() as connection:
