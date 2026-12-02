@@ -291,5 +291,5 @@ def main() -> None:
 
     # run the server
     configure_logging()
-    backend = WebBackend(AnalysisContext.create_default())
+    backend = WebBackend(AnalysisContext.create_default(initialize_schema=False))
     backend.flask_app.run(host=args.host, port=args.port)

@@ -36,18 +36,20 @@ class AnalysisContext:
         self.issue_draft_factory = issue_draft_factory
 
     @classmethod
-    def create_default(cls, config: AppConfig | None = None) -> AnalysisContext:
+    def create_default(cls, config: AppConfig | None = None, *, initialize_schema: bool = True) -> AnalysisContext:
         """
         Creates a context with the default service implementations (RPC report provider,
         SQLite-backed repository, current fingerprint algorithm).
 
         :param config: the configuration to use; the default configuration if ``None``
+        :param initialize_schema: whether to create missing tables and apply schema upgrades
         :return: the context
         """
+        # resolve the configuration and assemble the platform services
         config = config if config is not None else AppConfig.default()
         return cls(
             provider=RpcReportProvider(config.credentials),
-            repository=SqlAnalysisRepository.for_sqlite(config.db_file),
+            repository=SqlAnalysisRepository.for_sqlite(config.db_file, initialize_schema=initialize_schema),
             algorithm=FingerprintAlgorithmV1(),
             issue_draft_factory=IssueDraftFactory(config.github_repository),
         )

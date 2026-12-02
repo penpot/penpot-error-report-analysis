@@ -109,6 +109,18 @@ reported as undecided and left for a human to assess in the dashboard rather tha
 the analysis does not state. Both backfills are idempotent and leave recorded data untouched
 (`--reassess` deriving severities anew for classes that already carry one).
 
+### Database schema ownership
+
+The MCP server creates missing tables and applies schema upgrades at startup. The web server
+does neither; it uses the existing schema and still writes dashboard edits to the database.
+The classification and backfill commands retain their schema initialization behavior for
+standalone use.
+
+Both services can start concurrently and must point to the same database via `ERROR_ANALYSIS_DB`.
+On a new or outdated database, dashboard requests may fail briefly until MCP finishes schema
+initialization; reloading the dashboard then restores normal operation. An existing, compatible
+database can be used by the web server while MCP is stopped.
+
 ## Docker
 
 The `docker` directory builds a single image that runs both servers behind an nginx reverse proxy,

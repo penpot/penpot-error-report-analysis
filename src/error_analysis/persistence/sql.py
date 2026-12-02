@@ -137,22 +137,27 @@ class SqlAnalysisRepository(AnalysisRepository):
     """
     An analysis repository backed by a relational database via SQLAlchemy.
 
-    The schema is created on instantiation if it does not exist.
+    Schema creation and upgrades can be disabled for processes that use an existing database.
     """
 
     _ID_QUERY_CHUNK_SIZE = 10_000
     """the maximum number of identifiers per bulk lookup query, staying well below SQLite's
     limit of 32766 bind variables per statement"""
 
-    def __init__(self, engine_url: str) -> None:
+    def __init__(self, engine_url: str, *, initialize_schema: bool = True) -> None:
         """
         :param engine_url: the SQLAlchemy engine URL of the backing database
+        :param initialize_schema: whether to create missing tables and apply schema upgrades
         """
+        # prepare database access
         self._engine = create_engine(engine_url)
         self._tune_sqlite(self._engine)
         self._session_factory = sessionmaker(self._engine, expire_on_commit=False)
-        _Base.metadata.create_all(self._engine)
-        self._upgrade_schema()
+
+        # initialize the schema only in processes responsible for schema changes
+        if initialize_schema:
+            _Base.metadata.create_all(self._engine)
+            self._upgrade_schema()
 
     def _upgrade_schema(self) -> None:
         """
@@ -198,15 +203,17 @@ class SqlAnalysisRepository(AnalysisRepository):
             cursor.close()
 
     @classmethod
-    def for_sqlite(cls, db_file: Path) -> SqlAnalysisRepository:
+    def for_sqlite(cls, db_file: Path, *, initialize_schema: bool = True) -> SqlAnalysisRepository:
         """
         Creates a repository backed by a SQLite database file, creating parent directories as needed.
 
         :param db_file: the path of the SQLite database file
+        :param initialize_schema: whether to create missing tables and apply schema upgrades
         :return: the repository
         """
+        # open the repository with the requested schema initialization policy
         db_file.parent.mkdir(parents=True, exist_ok=True)
-        return cls(f"sqlite:///{db_file}")
+        return cls(f"sqlite:///{db_file}", initialize_schema=initialize_schema)
 
     def get_or_create_class(self, fingerprint: Fingerprint, exemplar_hint: str) -> ClassResolution:
         with self._session_factory.begin() as session:
