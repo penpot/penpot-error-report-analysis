@@ -34,6 +34,7 @@ class ClassTriage:
     :ivar pr_number: the number of the pull request addressing the class, if any
     :ivar fixed: whether the underlying defect has been fixed
     :ivar assignee: the person or team handling the defect, if assigned
+    :ivar archived: whether the class is hidden from the dashboard's default list
     """
 
     severity: Severity | None = None
@@ -41,6 +42,7 @@ class ClassTriage:
     pr_number: int | None = None
     fixed: bool = False
     assignee: str | None = None
+    archived: bool = False
 
     def __post_init__(self) -> None:
         """

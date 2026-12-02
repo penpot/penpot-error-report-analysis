@@ -17,10 +17,13 @@ class ApiClient {
     /**
      * @param {number} days the time window in days
      * @param {?string} version the deployment version to restrict the counts to; null for all versions
+     * @param {boolean} includeArchived whether archived classes should be shown
      * @returns {Promise<Array>} the class overviews
      */
-    listClasses(days, version) {
-        return $.getJSON("api/classes", version ? { days: days, version: version } : { days: days });
+    listClasses(days, version, includeArchived) {
+        const parameters = { days: days, include_archived: includeArchived };
+        if (version) parameters.version = version;
+        return $.getJSON("api/classes", parameters);
     }
 
     /**
@@ -58,7 +61,7 @@ class ApiClient {
 
     /**
      * @param {number} classId the id of the equivalence class
-     * @param {Object} triage the complete triage state (severity, issue_number, pr_number, fixed, assignee)
+     * @param {Object} triage the complete triage state (severity, issue_number, pr_number, fixed, assignee, archived)
      * @returns {Promise<Object>} the updated equivalence class
      */
     setTriage(classId, triage) {
@@ -142,6 +145,7 @@ class Triage {
         if (triage.issue_number) badges.push($("<span>").addClass("badge issue").text(`#${triage.issue_number}`));
         if (triage.pr_number) badges.push($("<span>").addClass("badge pr").text(`PR #${triage.pr_number}`));
         if (triage.fixed) badges.push($("<span>").addClass("badge fixed").text("fixed"));
+        if (triage.archived) badges.push($("<span>").addClass("badge archived").text("Archived"));
         return badges;
     }
 }
@@ -205,7 +209,7 @@ class ClassListView {
 
 /**
  * Renders the triage controls of a class: the assessed severity, the linked GitHub issue and pull
- * request, the fixed marker, and the assignee.
+ * request, the fixed marker, the assignee, and dashboard visibility.
  *
  * Each control edit submits the complete triage state, which the panel holds for the displayed class.
  */
@@ -233,7 +237,8 @@ class TriagePanel {
             .append(this._buildAssigneeControl())
             .append(this._buildNumberControl("Issue", "issue_number", "issues"))
             .append(this._buildNumberControl("PR", "pr_number", "pull"))
-            .append(this._buildFixedControl());
+            .append(this._buildFixedControl())
+            .append(this._buildArchiveControl());
     }
 
     /** @returns {jQuery} the severity selector */
@@ -310,6 +315,29 @@ class TriagePanel {
             .append($("<span>").text("Fixed"))
             .attr("title", "Mark as fixed; reports of older windows keep showing up");
         return $("<div>").addClass("triage-control").append($label);
+    }
+
+    /** @returns {jQuery} the checkbox controlling the class's dashboard visibility */
+    _buildArchiveControl() {
+        const archived = this._triage.archived;
+        const $status = $("<span>").addClass("archive-status").attr("role", "status");
+        const $checkbox = $("<input>").attr("type", "checkbox").prop("checked", archived);
+        $checkbox.on("change", () => {
+            $checkbox.prop("disabled", true);
+            $status.text("");
+            this._store({ archived: $checkbox.prop("checked") }).then(
+                () => $checkbox.prop("disabled", false),
+                () => {
+                    $checkbox.prop({ checked: archived, disabled: false });
+                    $status.text("Could not update archive status. Please try again.");
+                }
+            );
+        });
+        const $label = $("<label>")
+            .append($checkbox)
+            .append($("<span>").text("Archived"))
+            .attr("title", "Hide from the list unless Include archived is checked");
+        return $("<div>").addClass("triage-control archive-control").append($label, $status);
     }
 
     /**
@@ -785,15 +813,18 @@ class App {
             () => this._refreshSelectedClass()
         );
         this._$windowDays = $("#window-days");
+        this._$includeArchived = $("#include-archived");
         this._versionFilter = new VersionFilter($("#version-filter"), this._api);
         this._selectedClassId = null;
         this._selectionRequest = 0;
+        this._listRequest = 0;
     }
 
     /** Starts the application. */
     start() {
         this._$windowDays.on("change", () => this._loadWindow());
         $("#version-filter").on("change", () => this._loadClasses());
+        this._$includeArchived.on("change", () => this._loadClasses());
         this._selectionLocation.start();
         this._loadWindow();
     }
@@ -803,14 +834,18 @@ class App {
         this._versionFilter.load(this._days()).always(() => this._loadClasses());
     }
 
-    /** Loads and renders the class list for the selected time window and version. */
+    /** Loads and renders the class list for the current time, version, and archive filters. */
     _loadClasses() {
-        this._api.listClasses(this._days(), this._versionFilter.selected())
+        const request = ++this._listRequest;
+        this._api.listClasses(this._days(), this._versionFilter.selected(), this._$includeArchived.prop("checked"))
             .then((overviews) => {
+                if (request !== this._listRequest) return;
                 this._listView.render(overviews);
                 if (this._selectedClassId !== null) this._listView.markSelected(this._selectedClassId);
             })
-            .catch(() => this._listView.render([]));
+            .catch(() => {
+                if (request === this._listRequest) this._listView.render([]);
+            });
     }
 
     /** @returns {number} the selected time window in days */

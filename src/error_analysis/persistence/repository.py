@@ -102,7 +102,9 @@ class AnalysisRepository(ABC):
         """
 
     @abstractmethod
-    def list_class_overviews(self, count_since: datetime | None = None, version: str | None = None) -> list[ClassOverview]:
+    def list_class_overviews(
+        self, count_since: datetime | None = None, version: str | None = None, *, include_archived: bool = True
+    ) -> list[ClassOverview]:
         """
         Retrieves all equivalence classes together with aggregate statistics, ordered by report count descending.
 
@@ -110,6 +112,7 @@ class AnalysisRepository(ABC):
             and classes without any such report are omitted
         :param version: if given, only reports originating from this deployment version contribute to the
             report counts, and classes without any such report are omitted
+        :param include_archived: whether archived classes are included; enabled by default for analysis workflows
         :return: the class overviews
         """
 

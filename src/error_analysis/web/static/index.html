@@ -38,6 +38,10 @@
         <option value="">All versions</option>
       </select>
     </div>
+    <label class="archive-filter">
+      <input id="include-archived" type="checkbox">
+      <span>Include archived</span>
+    </label>
     <span id="class-count" class="muted"></span>
   </header>
 
@@ -57,7 +61,7 @@
         </thead>
         <tbody id="class-rows"></tbody>
       </table>
-      <p id="list-empty" class="empty hidden">No error reports in the selected window.</p>
+      <p id="list-empty" class="empty hidden">No classes match the current filters.</p>
     </section>
 
     <section class="pane pane-detail" id="detail-pane" aria-label="Class details">

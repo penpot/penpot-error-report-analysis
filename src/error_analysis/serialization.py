@@ -28,6 +28,7 @@ class JsonSerializer:
             "pr_number": triage.pr_number,
             "fixed": triage.fixed,
             "assignee": triage.assignee,
+            "archived": triage.archived,
         }
 
     @classmethod

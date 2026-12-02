@@ -102,6 +102,17 @@ Selecting a class updates the URL (for example, `?class=42`). Refreshing or open
 its details, even if the class is outside the current list filters. Back and Forward revisit prior
 selections. The time-window and version filters are not stored in the URL.
 
+Classes can be archived through the **Archived** checkbox in the dashboard's triage controls.
+Archived classes are hidden from the list by default; check **Include archived** at the top to
+show them with an **Archived** badge, then clear the class's checkbox to restore it. Time-window
+and version filters still apply. Direct class links continue to work, and new reports joining
+a class do not unarchive it. Archiving leaves reports, insights, and triage data intact and is
+independent of the **Fixed** marker.
+
+Archiving is a dashboard action; MCP has no archive argument and continues to include archived
+classes in analysis. Existing classes start unarchived when MCP adds the non-null boolean column
+with its database default of false.
+
 ### Backfills
 
 Data recorded before the respective field existed is enriched by

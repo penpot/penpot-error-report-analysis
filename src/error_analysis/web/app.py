@@ -25,7 +25,7 @@ class _TriageParser:
     The payload carries the complete state of the original fields (severity, issue number,
     pull request number, fixed flag); absent or ``null`` entries denote their unset values.
     An omitted assignee preserves the current assignment for compatibility with older clients;
-    explicit ``null`` or blank text clears it.
+    explicit ``null`` or blank text clears it. An omitted archive flag also preserves its current value.
     """
 
     def parse(self, payload: dict[str, Any], current: ClassTriage) -> ClassTriage:
@@ -41,7 +41,20 @@ class _TriageParser:
             pr_number=self._parse_number(payload.get("pr_number"), "pr_number"),
             fixed=bool(payload.get("fixed", False)),
             assignee=payload.get("assignee", current.assignee),
+            archived=self._parse_archived(payload.get("archived", current.archived)),
         )
+
+    @staticmethod
+    def _parse_archived(value: Any) -> bool:
+        """
+        :param value: the payload's archive flag
+        :return: whether the class is archived
+        :raises ValueError: if the value is not a boolean
+        """
+        # reject ambiguous values such as strings or numbers
+        if not isinstance(value, bool):
+            raise ValueError("'archived' must be a boolean")
+        return value
 
     @staticmethod
     def _parse_severity(value: Any) -> Severity | None:
@@ -126,19 +139,25 @@ class WebBackend:
 
     def _list_classes(self) -> Any:
         """
-        Delivers the class overviews for the requested time window (query parameter ``days``) and,
-        optionally, a single deployment version (query parameter ``version``), ordered by report
-        count descending.
+        Delivers class overviews ordered by report count descending.
+
+        Query parameters select the time window (``days``) and optional deployment ``version``.
+        Archived classes are hidden unless ``include_archived=true`` is supplied.
         """
-        # determine the requested window and version
+        # determine the requested window, version, and archive visibility
         try:
             since = self._requested_window()
+            include_archived = request.args.get("include_archived", "false")
+            if include_archived not in ("true", "false"):
+                raise ValueError("'include_archived' must be true or false")
         except ValueError as e:
             return jsonify({"error": str(e)}), 400
         version = request.args.get("version") or None
 
         # deliver the overviews
-        overviews = self._context.repository.list_class_overviews(count_since=since, version=version)
+        overviews = self._context.repository.list_class_overviews(
+            count_since=since, version=version, include_archived=include_archived == "true"
+        )
         return jsonify([JsonSerializer.class_overview(o) for o in overviews])
 
     def _list_versions(self) -> Any:

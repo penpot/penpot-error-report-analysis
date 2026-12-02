@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, create_engine, event, func, inspect, select, update
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, create_engine, event, false, func, inspect, select, update
 from sqlalchemy.engine import Dialect
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 from sqlalchemy.schema import CreateColumn
@@ -75,6 +75,7 @@ class _EquivalenceClassEntity(_Base):
     severity: Mapped[str | None] = mapped_column(String(20), nullable=True)
     fixed: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     assignee: Mapped[str | None] = mapped_column(Text, nullable=True)
+    archived: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
 
     def to_record(self) -> EquivalenceClassRecord:
         return EquivalenceClassRecord(
@@ -91,6 +92,7 @@ class _EquivalenceClassEntity(_Base):
                 pr_number=self.pr_number,
                 fixed=bool(self.fixed),
                 assignee=self.assignee,
+                archived=self.archived,
             ),
         )
 
@@ -105,6 +107,7 @@ class _EquivalenceClassEntity(_Base):
         self.pr_number = triage.pr_number
         self.fixed = triage.fixed
         self.assignee = triage.assignee
+        self.archived = triage.archived
 
 
 class _ReportAssociationEntity(_Base):
@@ -342,12 +345,20 @@ class SqlAnalysisRepository(AnalysisRepository):
             entity = session.get(_EquivalenceClassEntity, class_id)
             return entity.to_record() if entity is not None else None
 
-    def list_class_overviews(self, count_since: datetime | None = None, version: str | None = None) -> list[ClassOverview]:
+    def list_class_overviews(
+        self, count_since: datetime | None = None, version: str | None = None, *, include_archived: bool = True
+    ) -> list[ClassOverview]:
         with self._session_factory() as session:
+            # collect report and insight counts for the requested window and version
             report_counts = self._report_counts(session, count_since, version)
             insight_counts = self._insight_counts(session)
 
-            # assemble overviews for all classes with a non-zero report count, ordered by count descending
+            # restrict dashboard listings without changing analysis workflows
+            statement = select(_EquivalenceClassEntity)
+            if not include_archived:
+                statement = statement.where(_EquivalenceClassEntity.archived.is_(False))
+
+            # assemble overviews for classes matching the report filters
             restricted = count_since is not None or version is not None
             overviews = [
                 ClassOverview(
@@ -355,7 +366,7 @@ class SqlAnalysisRepository(AnalysisRepository):
                     report_count=report_counts.get(entity.id, 0),
                     insight_count=insight_counts.get(entity.id, 0),
                 )
-                for entity in session.scalars(select(_EquivalenceClassEntity)).all()
+                for entity in session.scalars(statement).all()
                 if not restricted or report_counts.get(entity.id, 0) > 0
             ]
             return sorted(overviews, key=lambda o: o.report_count, reverse=True)
