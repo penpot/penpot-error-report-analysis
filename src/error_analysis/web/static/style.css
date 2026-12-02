@@ -101,6 +101,7 @@ body {
 .class-table td.col-id, .class-table td.col-num { text-align: right; font-family: var(--mono); font-size: 0.85rem; }
 .col-date { width: 6rem; white-space: nowrap; }
 .col-severity { width: 4.5rem; }
+.col-assignee { width: 8rem; max-width: 10rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .col-status { width: 6.5rem; }
 .class-table td.col-status .badge { margin: 0.05rem 0.15rem 0.05rem 0; }
 .class-table tbody tr.resolved .hint-cell { color: var(--muted); text-decoration: line-through; }
@@ -223,6 +224,10 @@ pre.code-block {
 }
 
 .triage-control input[type="number"] { width: 5rem; }
+.triage-control input[type="text"] { width: 12rem; }
+.assignee-control { flex-wrap: wrap; }
+.assignee-status { flex-basis: 100%; color: var(--accent-critical); }
+.assignee-status:empty { display: none; }
 .triage-control a { color: var(--accent-info); font-weight: 600; }
 .triage-control .link-button { border: none; padding: 0 0.3rem; color: var(--muted); line-height: 1; }
 .fixed-control { display: flex; align-items: center; gap: 0.3rem; cursor: pointer; }
@@ -341,7 +346,7 @@ button {
   cursor: pointer;
 }
 button:hover { background: var(--select-bg); }
-button:focus-visible, select:focus-visible, a:focus-visible { outline: 2px solid var(--accent-pending); outline-offset: 1px; }
+button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible { outline: 2px solid var(--accent-pending); outline-offset: 1px; }
 
 @media (max-width: 900px) {
   .layout { grid-template-columns: 1fr; grid-template-rows: 45% 1fr; height: auto; min-height: calc(100vh - 49px); }

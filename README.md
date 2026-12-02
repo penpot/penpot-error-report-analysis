@@ -50,8 +50,10 @@ The chosen classes are then retrieved in full detail via `get_analysis_candidate
 which also delivers the analysis workflow instructions. 
 
 Beyond analysis, the classes themselves can be curated through the MCP server: `set_class_triage`
-records a class's severity, the numbers of the GitHub issue and the pull request addressing it, and
-the *fixed* marker (only the given properties change). `create_equivalence_class` and `move_reports`
+records a class's severity, the numbers of the GitHub issue and the pull request addressing it,
+the *fixed* marker, and the assignee (only the given properties change). The optional `assignee`
+argument accepts a person or team name; omit it or pass `null` to retain the current value, and
+pass an empty string to clear it. `create_equivalence_class` and `move_reports`
 correct the grouping: reports that the fingerprint lumped together although they pertain to different
 defects are moved into a new, manually created class, and classes pertaining to the same defect are
 merged by moving one's reports into the other. Note that classification keeps following the
@@ -89,6 +91,12 @@ severity is equally assigned by the analyzing LLM via the `store_insight` and `s
 Insights can also be written by hand ("Write insight" in a class's insights section), for instance
 to record a reproduction or a decision that subsequent analysis sessions are to build upon; they are
 stored alongside the LLM-generated ones and are offered to the LLM in the same way.
+
+The optional **Assigned to** field records the person or team handling a class, independently of
+whether a GitHub issue has been filed. Enter a name in the triage controls and click **Save** (or
+press Enter); saving an empty value clears it. Names are trimmed, and existing classes start
+unassigned. The assignment also appears in the class list. This is a local note, not a change to
+the assignee of the linked GitHub issue.
 
 Selecting a class updates the URL (for example, `?class=42`). Refreshing or opening that URL restores
 its details, even if the class is outside the current list filters. Back and Forward revisit prior

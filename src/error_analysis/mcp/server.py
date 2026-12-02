@@ -39,7 +39,7 @@ analysis insights. To perform an analysis session, call bootstrap_analysis once 
 instructions it returns: it provides an overview of the unanalyzed classes, upon which the user decides
 what shall be analyzed; the chosen classes are then retrieved via get_analysis_candidates.
 Beyond analysis, the classes themselves can be curated: their triage state (severity, GitHub issue and
-pull request numbers, fixed marker) is recorded via set_class_triage, and misgrouped reports are
+pull request numbers, fixed marker, assignee) is recorded via set_class_triage, and misgrouped reports are
 rearranged via create_equivalence_class and move_reports."""
 
 _TOOL_CLASSES: list[type[Tool]] = [

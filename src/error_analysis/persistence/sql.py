@@ -73,6 +73,7 @@ class _EquivalenceClassEntity(_Base):
     pr_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
     severity: Mapped[str | None] = mapped_column(String(20), nullable=True)
     fixed: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    assignee: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     def to_record(self) -> EquivalenceClassRecord:
         return EquivalenceClassRecord(
@@ -88,6 +89,7 @@ class _EquivalenceClassEntity(_Base):
                 issue_number=self.issue_number,
                 pr_number=self.pr_number,
                 fixed=bool(self.fixed),
+                assignee=self.assignee,
             ),
         )
 
@@ -101,6 +103,7 @@ class _EquivalenceClassEntity(_Base):
         self.issue_number = triage.issue_number
         self.pr_number = triage.pr_number
         self.fixed = triage.fixed
+        self.assignee = triage.assignee
 
 
 class _ReportAssociationEntity(_Base):

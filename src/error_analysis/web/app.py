@@ -22,13 +22,16 @@ class _TriageParser:
     """
     Parses the triage state from a request payload.
 
-    The payload carries the complete state (severity, issue number, pull request number, fixed flag);
-    absent or ``null`` entries denote the unset value of the respective field.
+    The payload carries the complete state of the original fields (severity, issue number,
+    pull request number, fixed flag); absent or ``null`` entries denote their unset values.
+    An omitted assignee preserves the current assignment for compatibility with older clients;
+    explicit ``null`` or blank text clears it.
     """
 
-    def parse(self, payload: dict[str, Any]) -> ClassTriage:
+    def parse(self, payload: dict[str, Any], current: ClassTriage) -> ClassTriage:
         """
         :param payload: the decoded request body
+        :param current: the triage state recorded so far
         :return: the triage state it describes
         :raises ValueError: if an entry is of the wrong type or carries an unknown value
         """
@@ -37,6 +40,7 @@ class _TriageParser:
             issue_number=self._parse_number(payload.get("issue_number"), "issue_number"),
             pr_number=self._parse_number(payload.get("pr_number"), "pr_number"),
             fixed=bool(payload.get("fixed", False)),
+            assignee=payload.get("assignee", current.assignee),
         )
 
     @staticmethod
@@ -169,12 +173,16 @@ class WebBackend:
 
     def _set_triage(self, class_id: int) -> Any:
         """
-        Records the triage state of an equivalence class (severity, issue number, pull request
-        number, fixed flag), as given in full by the request body.
+        Records the triage state of an equivalence class from the request body.
         """
+        # resolve the class whose triage state is being edited
+        current = self._context.repository.get_class(class_id)
+        if current is None:
+            return jsonify({"error": f"no equivalence class with id {class_id}"}), 404
+
         # parse the submitted state
         try:
-            triage = self._triage_parser.parse(request.get_json(silent=True) or {})
+            triage = self._triage_parser.parse(request.get_json(silent=True) or {}, current.triage)
         except ValueError as e:
             return jsonify({"error": str(e)}), 400
 

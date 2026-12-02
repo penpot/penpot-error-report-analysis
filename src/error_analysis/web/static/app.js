@@ -58,7 +58,7 @@ class ApiClient {
 
     /**
      * @param {number} classId the id of the equivalence class
-     * @param {Object} triage the complete triage state (severity, issue_number, pr_number, fixed)
+     * @param {Object} triage the complete triage state (severity, issue_number, pr_number, fixed, assignee)
      * @returns {Promise<Object>} the updated equivalence class
      */
     setTriage(classId, triage) {
@@ -193,6 +193,9 @@ class ClassListView {
             .append($("<td>").addClass("hint-cell").text(overview.exemplar_hint || "(no hint)"))
             .append($("<td>").addClass("col-num").text(overview.report_count))
             .append($("<td>").addClass("col-severity").append(Triage.severityBadge(overview.triage.severity)))
+            .append($("<td>").addClass("col-assignee")
+                .attr("title", overview.triage.assignee || "Unassigned")
+                .text(overview.triage.assignee || "—"))
             .append($("<td>").addClass("col-date").text(Formats.date(overview.last_seen_at)))
             .append($("<td>").addClass("col-status").append(Triage.statusBadges(overview)));
         $row.on("click", () => this._onSelect(overview.id));
@@ -202,7 +205,7 @@ class ClassListView {
 
 /**
  * Renders the triage controls of a class: the assessed severity, the linked GitHub issue and pull
- * request, and the fixed marker.
+ * request, the fixed marker, and the assignee.
  *
  * Each control edit submits the complete triage state, which the panel holds for the displayed class.
  */
@@ -227,6 +230,7 @@ class TriagePanel {
         this._triage = detail.triage;
         return $("<div>").addClass("triage-panel")
             .append(this._buildSeverityControl())
+            .append(this._buildAssigneeControl())
             .append(this._buildNumberControl("Issue", "issue_number", "issues"))
             .append(this._buildNumberControl("PR", "pr_number", "pull"))
             .append(this._buildFixedControl());
@@ -239,6 +243,34 @@ class TriagePanel {
         $select.val(this._triage.severity || "");
         $select.on("change", () => this._store({ severity: $select.val() || null }));
         return this._control("Severity", $select);
+    }
+
+    /** @returns {jQuery} the free-text assignment input and save action */
+    _buildAssigneeControl() {
+        const $input = $("<input>").attr({ type: "text", placeholder: "Unassigned", "aria-label": "Assigned to" })
+            .val(this._triage.assignee || "");
+        const $save = $("<button>").attr("type", "button").text("Save");
+        const $status = $("<span>").addClass("assignee-status").attr("role", "status");
+        const submit = () => {
+            if ($save.prop("disabled")) return;
+            $input.add($save).prop("disabled", true);
+            $status.text("");
+            this._store({ assignee: $input.val().trim() || null }).then(
+                () => $input.add($save).prop("disabled", false),
+                () => {
+                    $input.add($save).prop("disabled", false);
+                    $status.text("Could not save assignment. Please try again.");
+                }
+            );
+        };
+        $save.on("click", submit);
+        $input.on("keydown", (event) => {
+            if (event.key === "Enter") {
+                event.preventDefault();
+                submit();
+            }
+        });
+        return this._control("Assigned to", $input, $save, $status).addClass("assignee-control");
     }
 
     /**
@@ -292,9 +324,10 @@ class TriagePanel {
     /**
      * Records the triage state with the given fields replaced.
      * @param {Object} changes the triage fields to change
+     * @returns {Promise<void>} resolved after the update has been recorded
      */
     _store(changes) {
-        this._api.setTriage(this._classId, Object.assign({}, this._triage, changes)).then(() => this._onChanged());
+        return this._api.setTriage(this._classId, Object.assign({}, this._triage, changes)).then(() => this._onChanged());
     }
 }
 

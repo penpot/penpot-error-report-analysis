@@ -421,10 +421,11 @@ class SetClassTriageTool(Tool):
         issue_number: int | None = None,
         pr_number: int | None = None,
         fixed: bool | None = None,
+        assignee: str | None = None,
     ) -> str:
         """
         Records the triage state of an equivalence class: the assessed severity of the underlying defect,
-        the numbers of the GitHub issue and the pull request addressing it, and whether it is fixed.
+        the linked GitHub issue and pull request, whether it is fixed, and who is handling it.
         Only the arguments you pass take effect; the state recorded so far is retained otherwise.
 
         :param class_id: the id of the equivalence class
@@ -436,6 +437,8 @@ class SetClassTriageTool(Tool):
             recorded number
         :param fixed: whether the underlying defect has been fixed; note that the reports of a fixed defect
             keep appearing in time windows that precede the fix
+        :param assignee: the person or team handling the defect; omit or pass null to retain the current
+            assignment, or pass an empty string to clear it
         :return: a JSON object describing the class with its updated triage state
         """
         # validate the referenced class
@@ -453,5 +456,7 @@ class SetClassTriageTool(Tool):
             triage = replace(triage, pr_number=pr_number or None)
         if fixed is not None:
             triage = replace(triage, fixed=fixed)
+        if assignee is not None:
+            triage = replace(triage, assignee=assignee)
 
         return self._to_json(JsonSerializer.equivalence_class(self._context.repository.set_triage(class_id, triage)))

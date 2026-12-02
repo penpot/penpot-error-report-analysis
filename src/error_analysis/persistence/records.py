@@ -33,12 +33,26 @@ class ClassTriage:
     :ivar issue_number: the number of the GitHub issue filed for the class, if any
     :ivar pr_number: the number of the pull request addressing the class, if any
     :ivar fixed: whether the underlying defect has been fixed
+    :ivar assignee: the person or team handling the defect, if assigned
     """
 
     severity: Severity | None = None
     issue_number: int | None = None
     pr_number: int | None = None
     fixed: bool = False
+    assignee: str | None = None
+
+    def __post_init__(self) -> None:
+        """
+        Normalizes the optional assignee, rejecting values other than text or null.
+
+        :raises ValueError: if the assignee is neither text nor null
+        """
+        # normalize blank assignments to the unassigned state
+        if self.assignee is not None:
+            if not isinstance(self.assignee, str):
+                raise ValueError("'assignee' must be a string or null")
+            object.__setattr__(self, "assignee", self.assignee.strip() or None)
 
 
 @dataclass(frozen=True)
