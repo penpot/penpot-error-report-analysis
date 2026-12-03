@@ -49,8 +49,8 @@ which the LLM presents to the user, who decides how many (or which) classes shal
 The chosen classes are then retrieved in full detail via `get_analysis_candidates`, 
 which also delivers the analysis workflow instructions. 
 
-Beyond analysis, the MCP server supports triage and correction of misclassified reports. Each equivalence
-class has its own severity, GitHub issue and pull request references, fixed status, and assignment.
+Beyond analysis, the MCP server supports triage. Each equivalence class has its own severity,
+GitHub issue and pull request references, fixed status, and assignment.
 Related equivalence classes can be linked through MCP or the dashboard, with a shared description explaining
 the relationship.
 

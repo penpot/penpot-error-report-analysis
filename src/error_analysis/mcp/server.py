@@ -19,13 +19,11 @@ from error_analysis.context import AnalysisContext
 from error_analysis.logging_config import configure_logging
 from error_analysis.mcp.tools import (
     BootstrapAnalysisTool,
-    CreateEquivalenceClassTool,
     GetAnalysisCandidatesTool,
     GetEquivalenceClassTool,
     GetReportDetailsTool,
     LinkErrorClassesTool,
     ListClassOverviewsTool,
-    MoveReportsTool,
     SetClassTriageTool,
     SetRelationshipDescriptionTool,
     StoreInsightTool,
@@ -42,8 +40,7 @@ analysis insights. To perform an analysis session, call bootstrap_analysis once 
 instructions it returns: it provides an overview of the unanalyzed classes, upon which the user decides
 what shall be analyzed; the chosen classes are then retrieved via get_analysis_candidates.
 Beyond analysis, the classes themselves can be curated: their triage state (severity, GitHub issue and
-pull request numbers, fixed marker, assignee) is recorded via set_class_triage, and misgrouped reports are
-rearranged via create_equivalence_class and move_reports only to correct classification."""
+pull request numbers, fixed marker, assignee) is recorded via set_class_triage."""
 
 _TOOL_CLASSES: list[type[Tool]] = [
     BootstrapAnalysisTool,
@@ -56,8 +53,6 @@ _TOOL_CLASSES: list[type[Tool]] = [
     GetReportDetailsTool,
     StoreInsightTool,
     SetClassTriageTool,
-    CreateEquivalenceClassTool,
-    MoveReportsTool,
 ]
 
 
