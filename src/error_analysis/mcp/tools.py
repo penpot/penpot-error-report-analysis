@@ -235,8 +235,8 @@ class GetEquivalenceClassTool(Tool):
 
     def apply(self, class_id: int, member_limit: int = 20) -> str:
         """
-        Retrieves an equivalence class, including its fingerprint signature, stored insights,
-        and the ids of its most recent member reports.
+        Retrieves an equivalence class, including its fingerprint signature, triage, stored insights,
+        the ids of its most recent member reports, and any linked classes with their shared relationship description.
 
         :param class_id: the id of the equivalence class
         :param member_limit: the maximum number of recent member report ids to include
@@ -253,6 +253,7 @@ class GetEquivalenceClassTool(Tool):
         return self._to_json(
             {
                 **JsonSerializer.equivalence_class(record),
+                "group": JsonSerializer.class_group(self._context.repository.get_class_group(class_id)),
                 "recent_members": [
                     {"report_id": str(report_id), "created_at": created_at.isoformat()} for report_id, created_at in members
                 ],
@@ -352,8 +353,8 @@ class CreateEquivalenceClassTool(_ClassCurationTool):
         """
         Creates a new equivalence class that is not derived from a fingerprint and moves the given reports
         into it. Use this to split reports that the fingerprint algorithm grouped together although they
-        pertain to different defects; to merge classes, move the reports of one class into another via
-        move_reports instead.
+        pertain to different defects. To connect related equivalence classes without changing classification,
+        use link_error_classes instead.
         Note that classification keeps following the fingerprints: it never assigns reports to a manually
         created class, so later reports of the same kind arrive in the class the given reports were taken
         from, and moving them here is to be repeated.
@@ -394,9 +395,8 @@ class MoveReportsTool(_ClassCurationTool):
     def apply(self, report_ids: list[str], target_class_id: int) -> str:
         """
         Moves the given error reports to the given equivalence class, taking them out of the classes they
-        belong to so far. Use this to correct the classification: to merge two classes that pertain to the
-        same defect (moving all member reports of one class into the other, which leaves the source class
-        empty), or to move individual reports that were grouped with an unrelated defect. Reports already
+        belong to so far. Use this only to correct reports assigned to an inappropriate class.
+        To connect equivalence classes that share a root cause, use link_error_classes instead. Reports already
         belonging to the target class are left alone; if any of the given reports is not classified at all,
         no report is moved.
         Note that classification keeps following the fingerprints: later reports of the moved kind arrive
@@ -460,3 +460,65 @@ class SetClassTriageTool(Tool):
             triage = replace(triage, assignee=assignee)
 
         return self._to_json(JsonSerializer.equivalence_class(self._context.repository.set_triage(class_id, triage)))
+
+
+class LinkErrorClassesTool(Tool):
+    """
+    Links related equivalence classes without moving reports or changing triage.
+    """
+
+    def apply(self, class_id: int, other_class_id: int, description: str | None = None) -> str:
+        """
+        Links semantically related equivalence classes, such as errors with a shared root cause, without
+        moving reports or changing triage. Existing groups are combined; already linked classes
+        are unchanged. Conflicting non-empty group descriptions must first be reconciled with
+        set_relationship_description.
+
+        :param class_id: the first equivalence class number
+        :param other_class_id: the other equivalence class number; must differ from class_id
+        :param description: optional relationship explanation, used only if neither existing group
+            has one; keep it concise, typically no longer than 500 characters, but use more when needed
+        :return: the group identifier, retained description, and all member equivalence classes
+        """
+        # apply the same atomic relationship rules as the dashboard
+        group = self._context.repository.link_classes(class_id, other_class_id, description)
+        return self._to_json(JsonSerializer.class_group(group))
+
+
+class UnlinkErrorClassTool(Tool):
+    """
+    Removes an equivalence class from its semantic relationship.
+    """
+
+    def apply(self, class_id: int, confirm_description_removal: bool = False) -> str:
+        """
+        Removes an equivalence class from its group, leaving the other members linked.
+        Reports, insights, and triage remain unchanged.
+
+        :param class_id: the equivalence class number to unlink
+        :param confirm_description_removal: pass true only after the user confirms that unlinking
+            the last member may delete its relationship description
+        :return: the unlinked equivalence class number with a null group
+        """
+        # require explicit confirmation before discarding a last member's description
+        self._context.repository.unlink_class(class_id, confirm_description_removal=confirm_description_removal)
+        return self._to_json({"class_id": class_id, "group": None})
+
+
+class SetRelationshipDescriptionTool(Tool):
+    """
+    Updates the description shared by linked equivalence classes.
+    """
+
+    def apply(self, group_id: int, description: str | None) -> str:
+        """
+        Replaces the shared explanation of how a group's equivalence classes are semantically related.
+
+        :param group_id: the group identifier returned in equivalence class details or by link_error_classes
+        :param description: the relationship explanation; empty text or null clears it. Keep it concise,
+            typically no longer than 500 characters, but use more when needed
+        :return: the group identifier, updated description, and all member equivalence classes
+        """
+        # update the shared relationship description
+        group = self._context.repository.set_group_description(group_id, description)
+        return self._to_json(JsonSerializer.class_group(group))

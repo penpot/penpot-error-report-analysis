@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from error_analysis.persistence.records import ClassOverview, ClassTriage, EquivalenceClassRecord, InsightRecord
+from error_analysis.persistence.records import ClassOverview, ClassTriage, EquivalenceClassGroup, EquivalenceClassRecord, InsightRecord
 from error_analysis.reports.model import BackendErrorReport, ErrorReport, FrontendErrorReport
 
 
@@ -47,6 +47,21 @@ class JsonSerializer:
             "first_seen_at": record.first_seen_at.isoformat(),
             "last_seen_at": record.last_seen_at.isoformat(),
             "triage": cls.triage(record.triage),
+        }
+
+    @classmethod
+    def class_group(cls, group: EquivalenceClassGroup | None) -> dict[str, Any] | None:
+        """
+        :param group: the semantic relationship, or None for an unlinked error class
+        :return: the shared description and all member error classes
+        """
+        # keep relationship details separate from flat class-list records
+        if group is None:
+            return None
+        return {
+            "id": group.id,
+            "description": group.description,
+            "members": [cls.equivalence_class(member) for member in group.members],
         }
 
     @classmethod

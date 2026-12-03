@@ -12,10 +12,17 @@ from error_analysis.persistence.records import (
     ClassOverview,
     ClassResolution,
     ClassTriage,
+    EquivalenceClassGroup,
     EquivalenceClassRecord,
     InsightRecord,
     ReportMove,
 )
+
+
+class ClassGroupConflictError(Exception):
+    """
+    A relationship change that requires the caller to reconcile descriptions or confirm their removal.
+    """
 
 
 class AnalysisRepository(ABC):
@@ -99,6 +106,49 @@ class AnalysisRepository(ABC):
         """
         :param class_id: the identifier of the equivalence class
         :return: the equivalence class, or ``None`` if no class with the given identifier exists
+        """
+
+    @abstractmethod
+    def get_class_group(self, class_id: int) -> EquivalenceClassGroup | None:
+        """
+        :param class_id: the error class whose relationship is requested
+        :return: its group with all members, or None if unlinked
+        :raises KeyError: if the error class does not exist
+        """
+
+    @abstractmethod
+    def link_classes(self, class_id: int, other_class_id: int, description: str | None = None) -> EquivalenceClassGroup:
+        """
+        Links two error classes, combining their existing groups when necessary.
+
+        :param class_id: the first error class
+        :param other_class_id: the second error class
+        :param description: text used only if neither existing group has a description
+        :return: the resulting group
+        :raises KeyError: if either error class does not exist
+        :raises ValueError: if the identifiers are equal or the description is invalid
+        :raises ClassGroupConflictError: if existing group descriptions differ
+        """
+
+    @abstractmethod
+    def unlink_class(self, class_id: int, *, confirm_description_removal: bool = False) -> None:
+        """
+        Removes an error class from its group, retaining single-member groups and deleting empty groups.
+
+        :param class_id: the error class to unlink; already unlinked classes are unchanged
+        :param confirm_description_removal: confirmation to delete a described group's last membership
+        :raises KeyError: if the error class does not exist
+        :raises ClassGroupConflictError: if deleting the last membership would discard an unconfirmed description
+        """
+
+    @abstractmethod
+    def set_group_description(self, group_id: int, description: str | None) -> EquivalenceClassGroup:
+        """
+        :param group_id: the group whose shared relationship description is being edited
+        :param description: the replacement text, or blank/null to clear it
+        :return: the updated group with its members
+        :raises KeyError: if the group does not exist
+        :raises ValueError: if the description is invalid
         """
 
     @abstractmethod

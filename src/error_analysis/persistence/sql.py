@@ -5,7 +5,8 @@ from __future__ import annotations
 import logging
 import re
 from collections import defaultdict
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterator, Mapping
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -22,12 +23,13 @@ from error_analysis.persistence.records import (
     ClassOverview,
     ClassResolution,
     ClassTriage,
+    EquivalenceClassGroup,
     EquivalenceClassRecord,
     InsightRecord,
     ReportMove,
     Severity,
 )
-from error_analysis.persistence.repository import AnalysisRepository
+from error_analysis.persistence.repository import AnalysisRepository, ClassGroupConflictError
 
 log = logging.getLogger(__name__)
 
@@ -108,6 +110,21 @@ class _EquivalenceClassEntity(_Base):
         self.fixed = triage.fixed
         self.assignee = triage.assignee
         self.archived = triage.archived
+
+
+class _EquivalenceClassGroupEntity(_Base):
+    __tablename__ = "equivalence_class_group"
+    __table_args__ = {"sqlite_autoincrement": True}
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class _ClassGroupMembershipEntity(_Base):
+    __tablename__ = "class_group_membership"
+
+    class_id: Mapped[int] = mapped_column(ForeignKey("equivalence_class.id"), primary_key=True)
+    group_id: Mapped[int] = mapped_column(ForeignKey("equivalence_class_group.id"), index=True)
 
 
 class _ReportAssociationEntity(_Base):
@@ -344,6 +361,153 @@ class SqlAnalysisRepository(AnalysisRepository):
         with self._session_factory() as session:
             entity = session.get(_EquivalenceClassEntity, class_id)
             return entity.to_record() if entity is not None else None
+
+    def get_class_group(self, class_id: int) -> EquivalenceClassGroup | None:
+        with self._session_factory() as session:
+            # read membership and descriptions from one SQLite snapshot during concurrent edits
+            if self._engine.dialect.name == "sqlite":
+                session.connection().exec_driver_sql("BEGIN")
+
+            # resolve the membership independently of dashboard filters
+            self._require_class(session, class_id)
+            membership = session.get(_ClassGroupMembershipEntity, class_id)
+            if membership is None:
+                return None
+            return self._group_record(session, self._require_group(session, membership.group_id))
+
+    def link_classes(self, class_id: int, other_class_id: int, description: str | None = None) -> EquivalenceClassGroup:
+        # validate the supplied relationship without changing persistent state
+        if class_id == other_class_id:
+            raise ValueError("An error class cannot be linked to itself.")
+        description = EquivalenceClassGroup.normalize_description(description)
+
+        with self._group_transaction() as session:
+            # resolve both classes before creating or moving any membership
+            self._require_class(session, class_id)
+            self._require_class(session, other_class_id)
+            memberships = [session.get(_ClassGroupMembershipEntity, identifier) for identifier in (class_id, other_class_id)]
+            group_ids = sorted({membership.group_id for membership in memberships if membership is not None})
+            groups = [self._require_group(session, identifier) for identifier in group_ids]
+
+            # leave an established link unchanged
+            if len(groups) == 1 and all(membership is not None for membership in memberships):
+                return self._group_record(session, groups[0])
+
+            # retain existing descriptions and reject a lossy merge before making changes
+            descriptions = {group.description for group in groups if group.description}
+            if len(descriptions) > 1:
+                raise ClassGroupConflictError(
+                    "These error classes have different relationship descriptions. Reconcile or clear one description before linking them."
+                )
+            retained_description = next(iter(descriptions), description)
+            if groups:
+                group = groups[0]
+                group.description = retained_description
+            else:
+                group = _EquivalenceClassGroupEntity(description=retained_description)
+                session.add(group)
+                session.flush()
+
+            # combine entire groups and attach previously unlinked error classes
+            for source in groups[1:]:
+                session.execute(
+                    update(_ClassGroupMembershipEntity).where(_ClassGroupMembershipEntity.group_id == source.id).values(group_id=group.id)
+                )
+                session.delete(source)
+            for identifier, membership in zip((class_id, other_class_id), memberships, strict=True):
+                if membership is None:
+                    session.add(_ClassGroupMembershipEntity(class_id=identifier, group_id=group.id))
+            session.flush()
+            return self._group_record(session, group)
+
+    def unlink_class(self, class_id: int, *, confirm_description_removal: bool = False) -> None:
+        with self._group_transaction() as session:
+            # resolve the current membership and leave unlinked error classes unchanged
+            self._require_class(session, class_id)
+            membership = session.get(_ClassGroupMembershipEntity, class_id)
+            if membership is None:
+                return
+            group = self._require_group(session, membership.group_id)
+            member_count = session.scalar(
+                select(func.count()).select_from(_ClassGroupMembershipEntity).where(_ClassGroupMembershipEntity.group_id == group.id)
+            )
+
+            # protect the description even when another caller changed membership after the UI loaded
+            if member_count == 1 and group.description and not confirm_description_removal:
+                raise ClassGroupConflictError(
+                    "This is the last linked error class. Unlinking it also removes the relationship description. "
+                    "Confirm description removal to continue."
+                )
+
+            # retain single-member groups and remove only groups that become empty
+            session.delete(membership)
+            session.flush()
+            if member_count == 1:
+                session.delete(group)
+
+    def set_group_description(self, group_id: int, description: str | None) -> EquivalenceClassGroup:
+        # normalize the shared description without imposing a length limit
+        description = EquivalenceClassGroup.normalize_description(description)
+        with self._group_transaction() as session:
+            group = self._require_group(session, group_id)
+            group.description = description
+            session.flush()
+            return self._group_record(session, group)
+
+    @contextmanager
+    def _group_transaction(self) -> Iterator[Session]:
+        """
+        Serializes SQLite relationship changes before reading membership or descriptions.
+        """
+        # acquire the SQLite writer lock before evaluating relationship invariants
+        with self._session_factory.begin() as session:
+            if self._engine.dialect.name == "sqlite":
+                session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            yield session
+
+    @staticmethod
+    def _require_class(session: Session, class_id: int) -> _EquivalenceClassEntity:
+        """
+        :param session: the active database session
+        :param class_id: the required error class
+        :return: the stored error class
+        :raises KeyError: if the error class does not exist
+        """
+        # reject missing endpoints before a relationship is changed
+        entity = session.get(_EquivalenceClassEntity, class_id)
+        if entity is None:
+            raise KeyError(f"Error class #{class_id} does not exist.")
+        return entity
+
+    @staticmethod
+    def _require_group(session: Session, group_id: int) -> _EquivalenceClassGroupEntity:
+        """
+        :param session: the active database session
+        :param group_id: the required group
+        :return: the stored group
+        :raises KeyError: if the group no longer exists
+        """
+        # reject a stale group identifier instead of updating an unrelated relationship
+        entity = session.get(_EquivalenceClassGroupEntity, group_id)
+        if entity is None:
+            raise KeyError("This relationship no longer exists. Reload the error class.")
+        return entity
+
+    @staticmethod
+    def _group_record(session: Session, group: _EquivalenceClassGroupEntity) -> EquivalenceClassGroup:
+        """
+        :param session: the active database session
+        :param group: the group to describe
+        :return: the group and all its members, ordered by error class number
+        """
+        # include archived and out-of-window error classes in relationship navigation
+        members = session.scalars(
+            select(_EquivalenceClassEntity)
+            .join(_ClassGroupMembershipEntity, _ClassGroupMembershipEntity.class_id == _EquivalenceClassEntity.id)
+            .where(_ClassGroupMembershipEntity.group_id == group.id)
+            .order_by(_EquivalenceClassEntity.id)
+        )
+        return EquivalenceClassGroup(group.id, group.description, tuple(member.to_record() for member in members))
 
     def list_class_overviews(
         self, count_since: datetime | None = None, version: str | None = None, *, include_archived: bool = True

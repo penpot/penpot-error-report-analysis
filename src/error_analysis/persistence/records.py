@@ -105,6 +105,35 @@ class EquivalenceClassRecord:
 
 
 @dataclass(frozen=True)
+class EquivalenceClassGroup:
+    """
+    A semantic relationship between error classes, independent of their reports and triage.
+
+    :ivar id: the identifier of the group
+    :ivar description: the optional explanation shared by all members
+    :ivar members: the linked error classes, including archived classes
+    """
+
+    id: int
+    description: str | None
+    members: tuple[EquivalenceClassRecord, ...]
+
+    @staticmethod
+    def normalize_description(description: str | None) -> str | None:
+        """
+        :param description: the supplied relationship description
+        :return: trimmed text, or None for a blank description, without a length limit
+        :raises ValueError: if the description is neither text nor null
+        """
+        # preserve unrestricted text while normalizing the empty state
+        if description is None:
+            return None
+        if not isinstance(description, str):
+            raise ValueError("Relationship description must be text or null.")
+        return description.strip() or None
+
+
+@dataclass(frozen=True)
 class ClassResolution:
     """
     The result of resolving a fingerprint to an equivalence class.

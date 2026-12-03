@@ -2,7 +2,7 @@
  * Penpot error report analysis dashboard.
  *
  * Object-oriented structure: ApiClient (server communication), ClassListView (left pane),
- * ClassDetailView (right pane) with TriagePanel and InsightComposer, ReportOverlay (member report
+ * ClassDetailView (right pane) with TriagePanel, ClassLinksPanel, and InsightComposer, ReportOverlay (member report
  * inspection), App (wiring).
  */
 "use strict";
@@ -75,6 +75,33 @@ class ApiClient {
      */
     addInsight(classId, insight) {
         return this._send(`api/classes/${classId}/insights`, "POST", insight);
+    }
+
+    /**
+     * @param {number} classId the current error class
+     * @param {number} otherClassId the error class to link
+     * @returns {Promise<Object>} the resulting relationship
+     */
+    linkClasses(classId, otherClassId) {
+        return this._send(`api/classes/${classId}/links`, "POST", { other_class_id: otherClassId });
+    }
+
+    /**
+     * @param {number} classId the error class to unlink
+     * @param {boolean} confirmed whether deleting the last member's description was confirmed
+     * @returns {Promise<Object>} the unlink result
+     */
+    unlinkClass(classId, confirmed) {
+        return this._send(`api/classes/${classId}/links`, "DELETE", { confirm_description_removal: confirmed });
+    }
+
+    /**
+     * @param {number} groupId the relationship to edit
+     * @param {string} description the shared explanation, or empty text to clear it
+     * @returns {Promise<Object>} the updated relationship
+     */
+    setRelationshipDescription(groupId, description) {
+        return this._send(`api/class-groups/${groupId}/description`, "PUT", { description: description });
     }
 
     /**
@@ -172,7 +199,7 @@ class ClassListView {
     render(overviews) {
         this._$tbody.empty();
         this._$emptyNote.toggleClass("hidden", overviews.length > 0);
-        this._$countLabel.text(`${overviews.length} classes`);
+        this._$countLabel.text(`${overviews.length} error class${overviews.length === 1 ? "" : "es"}`);
         overviews.forEach((overview) => this._$tbody.append(this._buildRow(overview)));
     }
 
@@ -461,20 +488,153 @@ class InsightComposer {
     }
 }
 
-/** Renders the details of a selected equivalence class. */
+/** Edits semantic links and the explanation shared by their error classes. */
+class ClassLinksPanel {
+    /**
+     * @param {ApiClient} api the client used for relationship changes
+     * @param {function(): void} onChanged invoked after a successful change
+     * @param {function(number): void} onSelect invoked to open a linked error class
+     */
+    constructor(api, onChanged, onSelect) {
+        this._api = api;
+        this._onChanged = onChanged;
+        this._onSelect = onSelect;
+    }
+
+    /**
+     * @param {Object} detail the selected error class, including its optional group
+     * @returns {jQuery} the relationship content
+     */
+    render(detail) {
+        const $panel = $("<div>").addClass("class-links");
+        const group = detail.group;
+        const explanation = !group ? "This error class has no links yet."
+            : group.members.length === 1 ? "No other error classes are currently linked."
+            : "These error classes are linked because they describe related failures.";
+        $panel.append($("<p>").addClass("muted").text(explanation));
+        if (group) {
+            $panel.append(this._descriptionForm(group, $panel));
+            $panel.append(this._memberList(group.members, detail.id));
+        }
+        $panel.append(this._linkForm(detail.id, $panel));
+        if (group) {
+            const $unlink = $("<button>").attr("type", "button").text("Unlink this error class").on("click", () => {
+                const removesDescription = group.members.length === 1 && Boolean(group.description);
+                if (removesDescription && !window.confirm(
+                    "Unlinking this error class will also remove its relationship description. Continue?"
+                )) return;
+                this._run($panel, () => this._api.unlinkClass(detail.id, removesDescription));
+            });
+            $panel.append($unlink);
+        }
+        return $panel.append($("<p>").addClass("links-status").attr("role", "status"));
+    }
+
+    /**
+     * @param {Object} group the relationship being edited
+     * @param {jQuery} $panel the panel owning request state
+     * @returns {jQuery} the shared description editor
+     */
+    _descriptionForm(group, $panel) {
+        const $text = $("<textarea>").attr({ rows: 3, "aria-describedby": "relationship-description-hint" })
+            .val(group.description || "");
+        const $label = $("<label>").append($("<span>").text("Relationship description")).append($text);
+        return $("<form>").addClass("links-description")
+            .append($label)
+            .append($("<p>").attr("id", "relationship-description-hint").addClass("muted")
+                .text("Explain how these error classes are related."))
+            .append($("<button>").attr("type", "submit").text("Save"))
+            .on("submit", (event) => {
+                event.preventDefault();
+                this._run($panel, () => this._api.setRelationshipDescription(group.id, $text.val()));
+            });
+    }
+
+    /**
+     * @param {Array<Object>} members all linked error classes, independent of list filters
+     * @param {number} selectedId the error class currently displayed
+     * @returns {jQuery} the member navigation
+     */
+    _memberList(members, selectedId) {
+        const $list = $("<ul>").addClass("linked-classes");
+        members.forEach((member) => {
+            const url = new URL(window.location.href);
+            url.searchParams.set("class", String(member.id));
+            const $link = $("<a>").attr("href", url.href).text(`Error class #${member.id} — ${member.exemplar_hint || "(no hint)"}`)
+                .on("click", (event) => {
+                    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button !== 0) return;
+                    event.preventDefault();
+                    this._onSelect(member.id);
+                });
+            const $item = $("<li>").append($link);
+            if (member.id === selectedId) {
+                $link.attr("aria-current", "true");
+                $item.append($("<span>").addClass("muted").text(" (this error class)"));
+            }
+            if (member.triage.archived) $item.append($("<span>").addClass("badge archived").text("Archived"));
+            $list.append($item);
+        });
+        return $list;
+    }
+
+    /**
+     * @param {number} classId the error class being linked
+     * @param {jQuery} $panel the panel owning request state
+     * @returns {jQuery} the target error class input and linking action
+     */
+    _linkForm(classId, $panel) {
+        const $input = $("<input>").attr({ type: "number", min: 1, step: 1, required: true });
+        return $("<form>").addClass("link-class-form")
+            .append($("<label>").text("Error class # ").append($input))
+            .append($("<button>").attr("type", "submit").text("Link"))
+            .on("submit", (event) => {
+                event.preventDefault();
+                const targetId = Number($input.val());
+                if (!Number.isSafeInteger(targetId) || targetId <= 0) {
+                    $panel.find(".links-status").text("Enter a valid error class number.");
+                    return;
+                }
+                this._run($panel, () => this._api.linkClasses(classId, targetId));
+            });
+    }
+
+    /**
+     * @param {jQuery} $panel the panel whose controls and draft are retained on failure
+     * @param {function(): Promise<Object>} action the relationship change to submit
+     */
+    _run($panel, action) {
+        if ($panel.data("busy")) return;
+        $panel.data("busy", true).find("input, textarea, button").prop("disabled", true);
+        $panel.find(".links-status").text("");
+        action().then(
+            () => {
+                $panel.data("busy", false).find("input, textarea, button").prop("disabled", false);
+                this._onChanged();
+            },
+            (error) => {
+                $panel.data("busy", false).find("input, textarea, button").prop("disabled", false);
+                $panel.find(".links-status").text(error.responseJSON?.error || "Could not update links. Please try again.");
+            }
+        );
+    }
+}
+
+/** Renders the details of a selected error class. */
 class ClassDetailView {
     /**
      * @param {jQuery} $pane the pane to render into
      * @param {ApiClient} api the client used to load issue drafts and record modifications
      * @param {function(string): void} onReportOpen invoked with the report id when a member is opened
      * @param {function(): void} onClassChanged invoked when the displayed class was modified
+     * @param {function(number): void} onClassSelect invoked when a linked error class is selected
      */
-    constructor($pane, api, onReportOpen, onClassChanged) {
+    constructor($pane, api, onReportOpen, onClassChanged, onClassSelect) {
         this._$pane = $pane;
         this._api = api;
         this._onReportOpen = onReportOpen;
         this._triagePanel = new TriagePanel(api, onClassChanged);
         this._composer = new InsightComposer(api, onClassChanged);
+        this._linksPanel = new ClassLinksPanel(api, onClassChanged, onClassSelect);
     }
 
     /**
@@ -485,9 +645,10 @@ class ClassDetailView {
         this._$pane.empty();
         this._$pane
             .append(this._buildHeader(detail))
+            .append(this._buildSection("Links", this._linksPanel.render(detail)))
             .append(this._buildInsightsSection(detail))
             .append(this._buildSection(
-                detail.manually_created ? "Class description" : "Fingerprint signature",
+                detail.manually_created ? "Error class description" : "Fingerprint signature",
                 $("<pre>").addClass("code-block").text(detail.signature)))
             .append(this._buildMembersSection(detail.members));
     }
@@ -506,7 +667,7 @@ class ClassDetailView {
      */
     _buildHeader(detail) {
         const $meta = $("<div>").addClass("detail-meta")
-            .append($("<span>").text(`class #${detail.id}`))
+            .append($("<span>").text(`error class #${detail.id}`))
             .append($("<span>").text(`first seen ${Formats.date(detail.first_seen_at)}`))
             .append($("<span>").text(`last seen ${Formats.date(detail.last_seen_at)}`));
         if (detail.manually_created) {
@@ -810,7 +971,8 @@ class App {
             $("#detail-pane"),
             this._api,
             (reportId) => this._openReport(reportId),
-            () => this._refreshSelectedClass()
+            () => this._refreshSelectedClass(),
+            (classId) => this._selectionLocation.select(classId)
         );
         this._$windowDays = $("#window-days");
         this._$includeArchived = $("#include-archived");
@@ -864,12 +1026,12 @@ class App {
         this._listView.markSelected(classId);
         this._overlay.hide();
         if (classId === null) {
-            this._detailView.showMessage("Select an equivalence class to inspect its signature, insights, and member reports.");
+            this._detailView.showMessage("Select an error class to inspect its signature, insights, and member reports.");
             return;
         }
 
         // load the class directly, including classes outside the current list filters
-        this._detailView.showMessage(`Loading class #${classId}…`);
+        this._detailView.showMessage(`Loading error class #${classId}…`);
         this._api.getClass(classId).then(
             (detail) => {
                 if (request === this._selectionRequest) this._detailView.render(detail);
@@ -877,8 +1039,8 @@ class App {
             (error) => {
                 if (request !== this._selectionRequest) return;
                 this._detailView.showMessage(error.status === 404
-                    ? `Class #${classId} was not found. Select another class from the list.`
-                    : `Could not load class #${classId}. Refresh the page or select it again to retry.`);
+                    ? `Error class #${classId} was not found. Select another error class from the list.`
+                    : `Could not load error class #${classId}. Refresh the page or select it again to retry.`);
             }
         );
     }

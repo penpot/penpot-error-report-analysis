@@ -49,15 +49,10 @@ which the LLM presents to the user, who decides how many (or which) classes shal
 The chosen classes are then retrieved in full detail via `get_analysis_candidates`, 
 which also delivers the analysis workflow instructions. 
 
-Beyond analysis, the classes themselves can be curated through the MCP server: `set_class_triage`
-records a class's severity, the numbers of the GitHub issue and the pull request addressing it,
-the *fixed* marker, and the assignee (only the given properties change). The optional `assignee`
-argument accepts a person or team name; omit it or pass `null` to retain the current value, and
-pass an empty string to clear it. `create_equivalence_class` and `move_reports`
-correct the grouping: reports that the fingerprint lumped together although they pertain to different
-defects are moved into a new, manually created class, and classes pertaining to the same defect are
-merged by moving one's reports into the other. Note that classification keeps following the
-fingerprints, so later reports of a moved kind again arrive in the class they were moved out of.
+Beyond analysis, the MCP server supports triage and correction of misclassified reports. Each equivalence
+class has its own severity, GitHub issue and pull request references, fixed status, and assignment.
+Related equivalence classes can be linked through MCP or the dashboard, with a shared description explaining
+the relationship.
 
 > [!IMPORTANT]
 > The analyzing LLM should additionally have access to the 
@@ -82,6 +77,7 @@ Subsequent `bootstrap_analysis` calls then only classify reports that arrived si
 serves the dashboard at http://127.0.0.1:5100. The dashboard lists the equivalence classes of a
 selectable time window, optionally restricted to a single deployment version, and provides per-class
 fingerprint signatures, analysis insights, and member report inspection.
+The **LINKS** section lets users link related error classes, describe their relationship, and navigate between them.
 
 Each class carries a triage state that is curated in the dashboard: the assessed severity (shown as
 a column of the class list), the numbers of the GitHub issue and the pull request addressing it, and
