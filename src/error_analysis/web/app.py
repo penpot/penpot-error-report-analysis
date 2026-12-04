@@ -13,6 +13,7 @@ from flask import Flask, Response, jsonify, request
 from error_analysis.context import AnalysisContext
 from error_analysis.logging_config import configure_logging
 from error_analysis.persistence.records import ClassTriage, Severity
+from error_analysis.persistence.repository import ClassGroupConflictError
 from error_analysis.serialization import JsonSerializer
 
 log = logging.getLogger(__name__)
@@ -22,13 +23,16 @@ class _TriageParser:
     """
     Parses the triage state from a request payload.
 
-    The payload carries the complete state (severity, issue number, pull request number, fixed flag);
-    absent or ``null`` entries denote the unset value of the respective field.
+    The payload carries the complete state of the original fields (severity, issue number,
+    pull request number, fixed flag); absent or ``null`` entries denote their unset values.
+    An omitted assignee preserves the current assignment for compatibility with older clients;
+    explicit ``null`` or blank text clears it. An omitted archive flag also preserves its current value.
     """
 
-    def parse(self, payload: dict[str, Any]) -> ClassTriage:
+    def parse(self, payload: dict[str, Any], current: ClassTriage) -> ClassTriage:
         """
         :param payload: the decoded request body
+        :param current: the triage state recorded so far
         :return: the triage state it describes
         :raises ValueError: if an entry is of the wrong type or carries an unknown value
         """
@@ -37,7 +41,21 @@ class _TriageParser:
             issue_number=self._parse_number(payload.get("issue_number"), "issue_number"),
             pr_number=self._parse_number(payload.get("pr_number"), "pr_number"),
             fixed=bool(payload.get("fixed", False)),
+            assignee=payload.get("assignee", current.assignee),
+            archived=self._parse_archived(payload.get("archived", current.archived)),
         )
+
+    @staticmethod
+    def _parse_archived(value: Any) -> bool:
+        """
+        :param value: the payload's archive flag
+        :return: whether the class is archived
+        :raises ValueError: if the value is not a boolean
+        """
+        # reject ambiguous values such as strings or numbers
+        if not isinstance(value, bool):
+            raise ValueError("'archived' must be a boolean")
+        return value
 
     @staticmethod
     def _parse_severity(value: Any) -> Severity | None:
@@ -115,6 +133,9 @@ class WebBackend:
         self._app.add_url_rule("/api/classes/<int:class_id>/triage", view_func=self._set_triage, methods=["PUT"])
         self._app.add_url_rule("/api/classes/<int:class_id>/insights", view_func=self._add_insight, methods=["POST"])
         self._app.add_url_rule("/api/classes/<int:class_id>/insights/<int:insight_id>/issue-draft", view_func=self._get_issue_draft)
+        self._app.add_url_rule("/api/classes/<int:class_id>/links", view_func=self._link_classes, methods=["POST"])
+        self._app.add_url_rule("/api/classes/<int:class_id>/links", view_func=self._unlink_class, methods=["DELETE"])
+        self._app.add_url_rule("/api/class-groups/<int:group_id>/description", view_func=self._set_group_description, methods=["PUT"])
         self._app.add_url_rule("/api/reports/<report_id>", view_func=self._get_report)
 
     def _index(self) -> Response:
@@ -122,19 +143,25 @@ class WebBackend:
 
     def _list_classes(self) -> Any:
         """
-        Delivers the class overviews for the requested time window (query parameter ``days``) and,
-        optionally, a single deployment version (query parameter ``version``), ordered by report
-        count descending.
+        Delivers class overviews ordered by report count descending.
+
+        Query parameters select the time window (``days``) and optional deployment ``version``.
+        Archived classes are hidden unless ``include_archived=true`` is supplied.
         """
-        # determine the requested window and version
+        # determine the requested window, version, and archive visibility
         try:
             since = self._requested_window()
+            include_archived = request.args.get("include_archived", "false")
+            if include_archived not in ("true", "false"):
+                raise ValueError("'include_archived' must be true or false")
         except ValueError as e:
             return jsonify({"error": str(e)}), 400
         version = request.args.get("version") or None
 
         # deliver the overviews
-        overviews = self._context.repository.list_class_overviews(count_since=since, version=version)
+        overviews = self._context.repository.list_class_overviews(
+            count_since=since, version=version, include_archived=include_archived == "true"
+        )
         return jsonify([JsonSerializer.class_overview(o) for o in overviews])
 
     def _list_versions(self) -> Any:
@@ -162,19 +189,90 @@ class WebBackend:
         return jsonify(
             {
                 **JsonSerializer.equivalence_class(record),
+                "group": JsonSerializer.class_group(self._context.repository.get_class_group(class_id)),
                 "members": [{"report_id": str(report_id), "created_at": created_at.isoformat()} for report_id, created_at in members],
                 "insights": [JsonSerializer.insight(i) for i in insights],
             }
         )
 
+    def _link_classes(self, class_id: int) -> Any:
+        """
+        Links error classes from a JSON body containing other_class_id and optional description.
+        """
+        # validate the link target and delegate the atomic membership change
+        try:
+            payload = self._relationship_payload()
+            other_class_id = payload.get("other_class_id")
+            if type(other_class_id) is not int or other_class_id <= 0:
+                raise ValueError("Error class # must be a positive integer.")
+            group = self._context.repository.link_classes(class_id, other_class_id, payload.get("description"))
+        except (KeyError, ValueError, ClassGroupConflictError) as error:
+            return self._relationship_error(error)
+        return jsonify(JsonSerializer.class_group(group))
+
+    def _unlink_class(self, class_id: int) -> Any:
+        """
+        Unlinks an error class, accepting explicit confirmation to discard a last member's description.
+        """
+        # validate confirmation before removing membership
+        try:
+            payload = self._relationship_payload()
+            confirmed = payload.get("confirm_description_removal", False)
+            if not isinstance(confirmed, bool):
+                raise ValueError("'confirm_description_removal' must be a boolean.")
+            self._context.repository.unlink_class(class_id, confirm_description_removal=confirmed)
+        except (KeyError, ValueError, ClassGroupConflictError) as error:
+            return self._relationship_error(error)
+        return jsonify({"class_id": class_id, "group": None})
+
+    def _set_group_description(self, group_id: int) -> Any:
+        """
+        Updates a shared relationship description from the required description JSON field.
+        """
+        # distinguish an explicit clear from a missing description field
+        try:
+            payload = self._relationship_payload()
+            if "description" not in payload:
+                raise ValueError("'description' is required; use empty text or null to clear it.")
+            group = self._context.repository.set_group_description(group_id, payload["description"])
+        except (KeyError, ValueError, ClassGroupConflictError) as error:
+            return self._relationship_error(error)
+        return jsonify(JsonSerializer.class_group(group))
+
+    @staticmethod
+    def _relationship_payload() -> dict[str, Any]:
+        """
+        :return: the JSON object supplied for a relationship change
+        :raises ValueError: if the request body is not a JSON object
+        """
+        # reject malformed input before interpreting any relationship fields
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            raise ValueError("A JSON object is required.")
+        return payload
+
+    @staticmethod
+    def _relationship_error(error: Exception) -> tuple[Response, int]:
+        """
+        :param error: the rejected relationship operation
+        :return: an actionable error with its HTTP status
+        """
+        # distinguish unknown members, conflicting descriptions, and invalid input
+        status = 404 if isinstance(error, KeyError) else 409 if isinstance(error, ClassGroupConflictError) else 400
+        return jsonify({"error": str(error.args[0])}), status
+
     def _set_triage(self, class_id: int) -> Any:
         """
-        Records the triage state of an equivalence class (severity, issue number, pull request
-        number, fixed flag), as given in full by the request body.
+        Records the triage state of an equivalence class from the request body.
         """
+        # resolve the class whose triage state is being edited
+        current = self._context.repository.get_class(class_id)
+        if current is None:
+            return jsonify({"error": f"no equivalence class with id {class_id}"}), 404
+
         # parse the submitted state
         try:
-            triage = self._triage_parser.parse(request.get_json(silent=True) or {})
+            triage = self._triage_parser.parse(request.get_json(silent=True) or {}, current.triage)
         except ValueError as e:
             return jsonify({"error": str(e)}), 400
 
@@ -291,5 +389,5 @@ def main() -> None:
 
     # run the server
     configure_logging()
-    backend = WebBackend(AnalysisContext.create_default())
+    backend = WebBackend(AnalysisContext.create_default(initialize_schema=False))
     backend.flask_app.run(host=args.host, port=args.port)

@@ -92,6 +92,33 @@ class ReportClassifier:
         return eq_class
 ```
 
+## MCP Tools
+
+* The LLM-facing tool description and parameter documentation come from the tool's
+  `apply` docstring. Put guidance needed to use the tool there; class docstrings and
+  the README are not part of that tool description.
+* Keep descriptions concise: state the tool's purpose, document its parameters and return
+  value, and include only behavior that affects how the caller should use it. Omit internal
+  mechanics, exhaustive case breakdowns, and lists of things the tool does not change.
+* Document each detail once, where it belongs. Parameter-specific rules belong in
+  `:param:` entries; do not repeat them in the prose description.
+* Keep server instructions focused on orientation and the entry workflow. New tools do not
+  automatically warrant additions; tool-specific guidance belongs in their `apply` docstrings.
+* Retain domain terminology in MCP interfaces (for example, "equivalence class").
+  Dashboard wording such as "error class" does not require renaming MCP concepts.
+* When changing exposed documentation or parameters, inspect the generated MCP tool
+  description and schema to verify what the LLM actually receives.
+
+## README
+
+* The README gives humans and LLMs a high-level picture of the project, its capabilities,
+  and how to set it up and run it. It is not an instruction prompt for an analyzing LLM.
+* Describe new features briefly in the relevant section. A dashboard feature usually needs
+  one overview sentence, not a walkthrough of its controls.
+* Keep tool-call instructions, parameter semantics, edge cases, and implementation details
+  in their owning documentation or code. Do not duplicate them in the README or expand it
+  into an API reference.
+
 ## Errors & Logging
 
 * Failures raise exceptions; error state is never encoded in return values
@@ -122,3 +149,19 @@ error-report-analysis/
 * Object-oriented design: ES6 classes encapsulating state and DOM interaction; no free-floating
   jQuery spaghetti. One class per view concern (e.g. `ClassListView`, `InsightPanel`).
 * The dashboard consumes only the documented JSON endpoints; no scraping of server-rendered HTML.
+
+## Commit Messages
+
+Message Format:
+
+```
+:emoji: Subject line (imperative, capitalized, no period)
+
+Body explaining what changed and why.
+Limit lines to ~100 chars.
+
+AI-assisted-by: model-name
+```
+
+Emojis:
+`:bug:` bug fix · `:sparkles:` enhancement · `:tada:` new feature · `:recycle:` refactor · `:lipstick:` cosmetic · `:ambulance:` critical fix · `:books:` docs · `:construction:` WIP · `:boom:` breaking · `:wrench:` config · `:zap:` perf · `:whale:` docker · `:paperclip:` other · `:arrow_up:` dep upgrade · `:arrow_down:` dep downgrade · `:fire:` removal · `:globe_with_meridians:` translations · `:rocket:` epic/highlight

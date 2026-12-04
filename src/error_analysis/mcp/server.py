@@ -19,14 +19,15 @@ from error_analysis.context import AnalysisContext
 from error_analysis.logging_config import configure_logging
 from error_analysis.mcp.tools import (
     BootstrapAnalysisTool,
-    CreateEquivalenceClassTool,
     GetAnalysisCandidatesTool,
     GetEquivalenceClassTool,
     GetReportDetailsTool,
+    LinkErrorClassesTool,
     ListClassOverviewsTool,
-    MoveReportsTool,
     SetClassTriageTool,
+    SetRelationshipDescriptionTool,
     StoreInsightTool,
+    UnlinkErrorClassTool,
 )
 from error_analysis.mcp.tools_base import Tool, ToolCallError
 
@@ -34,24 +35,24 @@ log = logging.getLogger(__name__)
 
 _SERVER_INSTRUCTIONS = """\
 This server provides access to the Penpot error report analysis platform. Error reports are grouped
-into equivalence classes (one class per underlying issue); the platform stores class associations and
+into equivalence classes by fingerprint; the platform stores class associations and
 analysis insights. To perform an analysis session, call bootstrap_analysis once and follow the
 instructions it returns: it provides an overview of the unanalyzed classes, upon which the user decides
 what shall be analyzed; the chosen classes are then retrieved via get_analysis_candidates.
 Beyond analysis, the classes themselves can be curated: their triage state (severity, GitHub issue and
-pull request numbers, fixed marker) is recorded via set_class_triage, and misgrouped reports are
-rearranged via create_equivalence_class and move_reports."""
+pull request numbers, fixed marker, assignee) is recorded via set_class_triage."""
 
 _TOOL_CLASSES: list[type[Tool]] = [
     BootstrapAnalysisTool,
     GetAnalysisCandidatesTool,
+    LinkErrorClassesTool,
     ListClassOverviewsTool,
+    SetRelationshipDescriptionTool,
+    UnlinkErrorClassTool,
     GetEquivalenceClassTool,
     GetReportDetailsTool,
     StoreInsightTool,
     SetClassTriageTool,
-    CreateEquivalenceClassTool,
-    MoveReportsTool,
 ]
 
 

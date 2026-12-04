@@ -38,11 +38,15 @@
         <option value="">All versions</option>
       </select>
     </div>
+    <label class="archive-filter">
+      <input id="include-archived" type="checkbox">
+      <span>Include archived</span>
+    </label>
     <span id="class-count" class="muted"></span>
   </header>
 
   <main class="layout">
-    <section class="pane pane-list" aria-label="Equivalence classes">
+    <section class="pane pane-list" aria-label="Error classes">
       <table class="class-table">
         <thead>
           <tr>
@@ -50,17 +54,18 @@
             <th>Hint</th>
             <th class="col-num">Reports</th>
             <th class="col-severity">Severity</th>
+            <th class="col-assignee">Assigned to</th>
             <th class="col-date">Last seen</th>
             <th class="col-status">Status</th>
           </tr>
         </thead>
         <tbody id="class-rows"></tbody>
       </table>
-      <p id="list-empty" class="empty hidden">No error reports in the selected window.</p>
+      <p id="list-empty" class="empty hidden">No error classes match the current filters.</p>
     </section>
 
-    <section class="pane pane-detail" id="detail-pane" aria-label="Class details">
-      <p class="empty">Select an equivalence class to inspect its signature, insights, and member reports.</p>
+    <section class="pane pane-detail" id="detail-pane" aria-label="Error class details">
+      <p class="empty">Select an error class to inspect its signature, insights, and member reports.</p>
     </section>
   </main>
 
