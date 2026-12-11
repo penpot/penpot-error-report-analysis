@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
 from typing import ClassVar
-from uuid import UUID, uuid4
+from uuid import UUID
 
 
 class Severity(Enum):
@@ -33,12 +33,28 @@ class ClassTriage:
     :ivar issue_number: the number of the GitHub issue filed for the class, if any
     :ivar pr_number: the number of the pull request addressing the class, if any
     :ivar fixed: whether the underlying defect has been fixed
+    :ivar assignee: the person or team handling the defect, if assigned
+    :ivar archived: whether the class is hidden from the dashboard's default list
     """
 
     severity: Severity | None = None
     issue_number: int | None = None
     pr_number: int | None = None
     fixed: bool = False
+    assignee: str | None = None
+    archived: bool = False
+
+    def __post_init__(self) -> None:
+        """
+        Normalizes the optional assignee, rejecting values other than text or null.
+
+        :raises ValueError: if the assignee is neither text nor null
+        """
+        # normalize blank assignments to the unassigned state
+        if self.assignee is not None:
+            if not isinstance(self.assignee, str):
+                raise ValueError("'assignee' must be a string or null")
+            object.__setattr__(self, "assignee", self.assignee.strip() or None)
 
 
 @dataclass(frozen=True)
@@ -56,9 +72,6 @@ class EquivalenceClassRecord:
     :ivar triage: the curated triage state of the class
     """
 
-    MANUAL_ALGORITHM_VERSION: ClassVar[int] = 0
-    """the algorithm version recorded for classes that were created manually rather than by fingerprinting"""
-
     _MANUAL_DIGEST_PREFIX: ClassVar[str] = "manual-"
     """the digest prefix designating a manually created class; a fingerprint digest, being a hex digest, never carries it"""
 
@@ -71,21 +84,41 @@ class EquivalenceClassRecord:
     last_seen_at: datetime
     triage: ClassTriage = ClassTriage()
 
-    @classmethod
-    def new_manual_digest(cls) -> str:
-        """
-        :return: a freshly generated digest identifying a manually created class
-        """
-        return f"{cls._MANUAL_DIGEST_PREFIX}{uuid4().hex}"
-
     @property
     def manually_created(self) -> bool:
         """
-        Whether the class was created manually rather than derived from a report fingerprint.
-        Manually created classes are populated by moving reports into them; no fingerprint
-        identifies them, so classification never assigns reports to them.
+        Whether the class was created by the former manual regrouping tools.
         """
         return self.digest.startswith(self._MANUAL_DIGEST_PREFIX)
+
+
+@dataclass(frozen=True)
+class EquivalenceClassGroup:
+    """
+    A semantic relationship between error classes, independent of their reports and triage.
+
+    :ivar id: the identifier of the group
+    :ivar description: the optional explanation shared by all members
+    :ivar members: the linked error classes, including archived classes
+    """
+
+    id: int
+    description: str | None
+    members: tuple[EquivalenceClassRecord, ...]
+
+    @staticmethod
+    def normalize_description(description: str | None) -> str | None:
+        """
+        :param description: the supplied relationship description
+        :return: trimmed text, or None for a blank description, without a length limit
+        :raises ValueError: if the description is neither text nor null
+        """
+        # preserve unrestricted text while normalizing the empty state
+        if description is None:
+            return None
+        if not isinstance(description, str):
+            raise ValueError("Relationship description must be text or null.")
+        return description.strip() or None
 
 
 @dataclass(frozen=True)
@@ -114,25 +147,6 @@ class ClassOverview:
     equivalence_class: EquivalenceClassRecord
     report_count: int
     insight_count: int
-
-
-@dataclass(frozen=True)
-class ReportMove:
-    """
-    The outcome of moving error reports to an equivalence class.
-
-    :ivar target_class: the class the reports now belong to
-    :ivar moved_report_ids: the reports that changed their class
-    :ivar retained_report_ids: the reports that already belonged to the target class
-    :ivar source_class_ids: the classes the moved reports were taken from
-    :ivar emptied_class_ids: the source classes that are left without any member report
-    """
-
-    target_class: EquivalenceClassRecord
-    moved_report_ids: tuple[UUID, ...]
-    retained_report_ids: tuple[UUID, ...]
-    source_class_ids: tuple[int, ...]
-    emptied_class_ids: tuple[int, ...]
 
 
 @dataclass(frozen=True)

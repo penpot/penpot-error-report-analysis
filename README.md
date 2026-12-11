@@ -49,13 +49,10 @@ which the LLM presents to the user, who decides how many (or which) classes shal
 The chosen classes are then retrieved in full detail via `get_analysis_candidates`, 
 which also delivers the analysis workflow instructions. 
 
-Beyond analysis, the classes themselves can be curated through the MCP server: `set_class_triage`
-records a class's severity, the numbers of the GitHub issue and the pull request addressing it, and
-the *fixed* marker (only the given properties change). `create_equivalence_class` and `move_reports`
-correct the grouping: reports that the fingerprint lumped together although they pertain to different
-defects are moved into a new, manually created class, and classes pertaining to the same defect are
-merged by moving one's reports into the other. Note that classification keeps following the
-fingerprints, so later reports of a moved kind again arrive in the class they were moved out of.
+Beyond analysis, the MCP server supports triage. Each equivalence class has its own severity,
+GitHub issue and pull request references, fixed status, and assignment.
+Related equivalence classes can be linked through MCP or the dashboard, with a shared description explaining
+the relationship.
 
 > [!IMPORTANT]
 > The analyzing LLM should additionally have access to the 
@@ -80,6 +77,7 @@ Subsequent `bootstrap_analysis` calls then only classify reports that arrived si
 serves the dashboard at http://127.0.0.1:5100. The dashboard lists the equivalence classes of a
 selectable time window, optionally restricted to a single deployment version, and provides per-class
 fingerprint signatures, analysis insights, and member report inspection.
+The **LINKS** section lets users link related error classes, describe their relationship, and navigate between them.
 
 Each class carries a triage state that is curated in the dashboard: the assessed severity (shown as
 a column of the class list), the numbers of the GitHub issue and the pull request addressing it, and
@@ -89,6 +87,27 @@ severity is equally assigned by the analyzing LLM via the `store_insight` and `s
 Insights can also be written by hand ("Write insight" in a class's insights section), for instance
 to record a reproduction or a decision that subsequent analysis sessions are to build upon; they are
 stored alongside the LLM-generated ones and are offered to the LLM in the same way.
+
+The optional **Assigned to** field records the person or team handling a class, independently of
+whether a GitHub issue has been filed. Enter a name in the triage controls and click **Save** (or
+press Enter); saving an empty value clears it. Names are trimmed, and existing classes start
+unassigned. The assignment also appears in the class list. This is a local note, not a change to
+the assignee of the linked GitHub issue.
+
+Selecting a class updates the URL (for example, `?class=42`). Refreshing or opening that URL restores
+its details, even if the class is outside the current list filters. Back and Forward revisit prior
+selections. The time-window and version filters are not stored in the URL.
+
+Classes can be archived through the **Archived** checkbox in the dashboard's triage controls.
+Archived classes are hidden from the list by default; check **Include archived** at the top to
+show them with an **Archived** badge, then clear the class's checkbox to restore it. Time-window
+and version filters still apply. Direct class links continue to work, and new reports joining
+a class do not unarchive it. Archiving leaves reports, insights, and triage data intact and is
+independent of the **Fixed** marker.
+
+Archiving is a dashboard action; MCP has no archive argument and continues to include archived
+classes in analysis. Existing classes start unarchived when MCP adds the non-null boolean column
+with its database default of false.
 
 ### Backfills
 
@@ -104,6 +123,18 @@ names a differing severity ("medium for user impact, high for signal quality") â
 reported as undecided and left for a human to assess in the dashboard rather than given a severity
 the analysis does not state. Both backfills are idempotent and leave recorded data untouched
 (`--reassess` deriving severities anew for classes that already carry one).
+
+### Database schema ownership
+
+The MCP server creates missing tables and applies schema upgrades at startup. The web server
+does neither; it uses the existing schema and still writes dashboard edits to the database.
+The classification and backfill commands retain their schema initialization behavior for
+standalone use.
+
+Both services can start concurrently and must point to the same database via `ERROR_ANALYSIS_DB`.
+On a new or outdated database, dashboard requests may fail briefly until MCP finishes schema
+initialization; reloading the dashboard then restores normal operation. An existing, compatible
+database can be used by the web server while MCP is stopped.
 
 ## Docker
 

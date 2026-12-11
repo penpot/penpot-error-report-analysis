@@ -2,7 +2,7 @@
  * Penpot error report analysis dashboard.
  *
  * Object-oriented structure: ApiClient (server communication), ClassListView (left pane),
- * ClassDetailView (right pane) with TriagePanel and InsightComposer, ReportOverlay (member report
+ * ClassDetailView (right pane) with TriagePanel, ClassLinksPanel, and InsightComposer, ReportOverlay (member report
  * inspection), App (wiring).
  */
 "use strict";
@@ -17,10 +17,13 @@ class ApiClient {
     /**
      * @param {number} days the time window in days
      * @param {?string} version the deployment version to restrict the counts to; null for all versions
+     * @param {boolean} includeArchived whether archived classes should be shown
      * @returns {Promise<Array>} the class overviews
      */
-    listClasses(days, version) {
-        return $.getJSON("api/classes", version ? { days: days, version: version } : { days: days });
+    listClasses(days, version, includeArchived) {
+        const parameters = { days: days, include_archived: includeArchived };
+        if (version) parameters.version = version;
+        return $.getJSON("api/classes", parameters);
     }
 
     /**
@@ -58,7 +61,7 @@ class ApiClient {
 
     /**
      * @param {number} classId the id of the equivalence class
-     * @param {Object} triage the complete triage state (severity, issue_number, pr_number, fixed)
+     * @param {Object} triage the complete triage state (severity, issue_number, pr_number, fixed, assignee, archived)
      * @returns {Promise<Object>} the updated equivalence class
      */
     setTriage(classId, triage) {
@@ -72,6 +75,33 @@ class ApiClient {
      */
     addInsight(classId, insight) {
         return this._send(`api/classes/${classId}/insights`, "POST", insight);
+    }
+
+    /**
+     * @param {number} classId the current error class
+     * @param {number} otherClassId the error class to link
+     * @returns {Promise<Object>} the resulting relationship
+     */
+    linkClasses(classId, otherClassId) {
+        return this._send(`api/classes/${classId}/links`, "POST", { other_class_id: otherClassId });
+    }
+
+    /**
+     * @param {number} classId the error class to unlink
+     * @param {boolean} confirmed whether deleting the last member's description was confirmed
+     * @returns {Promise<Object>} the unlink result
+     */
+    unlinkClass(classId, confirmed) {
+        return this._send(`api/classes/${classId}/links`, "DELETE", { confirm_description_removal: confirmed });
+    }
+
+    /**
+     * @param {number} groupId the relationship to edit
+     * @param {string} description the shared explanation, or empty text to clear it
+     * @returns {Promise<Object>} the updated relationship
+     */
+    setRelationshipDescription(groupId, description) {
+        return this._send(`api/class-groups/${groupId}/description`, "PUT", { description: description });
     }
 
     /**
@@ -142,6 +172,7 @@ class Triage {
         if (triage.issue_number) badges.push($("<span>").addClass("badge issue").text(`#${triage.issue_number}`));
         if (triage.pr_number) badges.push($("<span>").addClass("badge pr").text(`PR #${triage.pr_number}`));
         if (triage.fixed) badges.push($("<span>").addClass("badge fixed").text("fixed"));
+        if (triage.archived) badges.push($("<span>").addClass("badge archived").text("Archived"));
         return badges;
     }
 }
@@ -168,13 +199,13 @@ class ClassListView {
     render(overviews) {
         this._$tbody.empty();
         this._$emptyNote.toggleClass("hidden", overviews.length > 0);
-        this._$countLabel.text(`${overviews.length} classes`);
+        this._$countLabel.text(`${overviews.length} error class${overviews.length === 1 ? "" : "es"}`);
         overviews.forEach((overview) => this._$tbody.append(this._buildRow(overview)));
     }
 
     /**
      * Highlights the row of the given class as selected.
-     * @param {number} classId the id of the selected class
+     * @param {?number} classId the id of the selected class, or null to clear the highlight
      */
     markSelected(classId) {
         this._$tbody.find("tr").removeClass("selected");
@@ -193,6 +224,9 @@ class ClassListView {
             .append($("<td>").addClass("hint-cell").text(overview.exemplar_hint || "(no hint)"))
             .append($("<td>").addClass("col-num").text(overview.report_count))
             .append($("<td>").addClass("col-severity").append(Triage.severityBadge(overview.triage.severity)))
+            .append($("<td>").addClass("col-assignee")
+                .attr("title", overview.triage.assignee || "Unassigned")
+                .text(overview.triage.assignee || "—"))
             .append($("<td>").addClass("col-date").text(Formats.date(overview.last_seen_at)))
             .append($("<td>").addClass("col-status").append(Triage.statusBadges(overview)));
         $row.on("click", () => this._onSelect(overview.id));
@@ -202,7 +236,7 @@ class ClassListView {
 
 /**
  * Renders the triage controls of a class: the assessed severity, the linked GitHub issue and pull
- * request, and the fixed marker.
+ * request, the fixed marker, the assignee, and dashboard visibility.
  *
  * Each control edit submits the complete triage state, which the panel holds for the displayed class.
  */
@@ -227,9 +261,11 @@ class TriagePanel {
         this._triage = detail.triage;
         return $("<div>").addClass("triage-panel")
             .append(this._buildSeverityControl())
+            .append(this._buildAssigneeControl())
             .append(this._buildNumberControl("Issue", "issue_number", "issues"))
             .append(this._buildNumberControl("PR", "pr_number", "pull"))
-            .append(this._buildFixedControl());
+            .append(this._buildFixedControl())
+            .append(this._buildArchiveControl());
     }
 
     /** @returns {jQuery} the severity selector */
@@ -239,6 +275,34 @@ class TriagePanel {
         $select.val(this._triage.severity || "");
         $select.on("change", () => this._store({ severity: $select.val() || null }));
         return this._control("Severity", $select);
+    }
+
+    /** @returns {jQuery} the free-text assignment input and save action */
+    _buildAssigneeControl() {
+        const $input = $("<input>").attr({ type: "text", placeholder: "Unassigned", "aria-label": "Assigned to" })
+            .val(this._triage.assignee || "");
+        const $save = $("<button>").attr("type", "button").text("Save");
+        const $status = $("<span>").addClass("assignee-status").attr("role", "status");
+        const submit = () => {
+            if ($save.prop("disabled")) return;
+            $input.add($save).prop("disabled", true);
+            $status.text("");
+            this._store({ assignee: $input.val().trim() || null }).then(
+                () => $input.add($save).prop("disabled", false),
+                () => {
+                    $input.add($save).prop("disabled", false);
+                    $status.text("Could not save assignment. Please try again.");
+                }
+            );
+        };
+        $save.on("click", submit);
+        $input.on("keydown", (event) => {
+            if (event.key === "Enter") {
+                event.preventDefault();
+                submit();
+            }
+        });
+        return this._control("Assigned to", $input, $save, $status).addClass("assignee-control");
     }
 
     /**
@@ -280,6 +344,29 @@ class TriagePanel {
         return $("<div>").addClass("triage-control").append($label);
     }
 
+    /** @returns {jQuery} the checkbox controlling the class's dashboard visibility */
+    _buildArchiveControl() {
+        const archived = this._triage.archived;
+        const $status = $("<span>").addClass("archive-status").attr("role", "status");
+        const $checkbox = $("<input>").attr("type", "checkbox").prop("checked", archived);
+        $checkbox.on("change", () => {
+            $checkbox.prop("disabled", true);
+            $status.text("");
+            this._store({ archived: $checkbox.prop("checked") }).then(
+                () => $checkbox.prop("disabled", false),
+                () => {
+                    $checkbox.prop({ checked: archived, disabled: false });
+                    $status.text("Could not update archive status. Please try again.");
+                }
+            );
+        });
+        const $label = $("<label>")
+            .append($checkbox)
+            .append($("<span>").text("Archived"))
+            .attr("title", "Hide from the list unless Include archived is checked");
+        return $("<div>").addClass("triage-control archive-control").append($label, $status);
+    }
+
     /**
      * @param {string} label the label of the control
      * @param {...jQuery} $parts the elements forming the control
@@ -292,9 +379,10 @@ class TriagePanel {
     /**
      * Records the triage state with the given fields replaced.
      * @param {Object} changes the triage fields to change
+     * @returns {Promise<void>} resolved after the update has been recorded
      */
     _store(changes) {
-        this._api.setTriage(this._classId, Object.assign({}, this._triage, changes)).then(() => this._onChanged());
+        return this._api.setTriage(this._classId, Object.assign({}, this._triage, changes)).then(() => this._onChanged());
     }
 }
 
@@ -400,20 +488,153 @@ class InsightComposer {
     }
 }
 
-/** Renders the details of a selected equivalence class. */
+/** Edits semantic links and the explanation shared by their error classes. */
+class ClassLinksPanel {
+    /**
+     * @param {ApiClient} api the client used for relationship changes
+     * @param {function(): void} onChanged invoked after a successful change
+     * @param {function(number): void} onSelect invoked to open a linked error class
+     */
+    constructor(api, onChanged, onSelect) {
+        this._api = api;
+        this._onChanged = onChanged;
+        this._onSelect = onSelect;
+    }
+
+    /**
+     * @param {Object} detail the selected error class, including its optional group
+     * @returns {jQuery} the relationship content
+     */
+    render(detail) {
+        const $panel = $("<div>").addClass("class-links");
+        const group = detail.group;
+        const explanation = !group ? "This error class has no links yet."
+            : group.members.length === 1 ? "No other error classes are currently linked."
+            : "These error classes are linked because they describe related failures.";
+        $panel.append($("<p>").addClass("muted").text(explanation));
+        if (group) {
+            $panel.append(this._descriptionForm(group, $panel));
+            $panel.append(this._memberList(group.members, detail.id));
+        }
+        $panel.append(this._linkForm(detail.id, $panel));
+        if (group) {
+            const $unlink = $("<button>").attr("type", "button").text("Unlink this error class").on("click", () => {
+                const removesDescription = group.members.length === 1 && Boolean(group.description);
+                if (removesDescription && !window.confirm(
+                    "Unlinking this error class will also remove its relationship description. Continue?"
+                )) return;
+                this._run($panel, () => this._api.unlinkClass(detail.id, removesDescription));
+            });
+            $panel.append($unlink);
+        }
+        return $panel.append($("<p>").addClass("links-status").attr("role", "status"));
+    }
+
+    /**
+     * @param {Object} group the relationship being edited
+     * @param {jQuery} $panel the panel owning request state
+     * @returns {jQuery} the shared description editor
+     */
+    _descriptionForm(group, $panel) {
+        const $text = $("<textarea>").attr({ rows: 3, "aria-describedby": "relationship-description-hint" })
+            .val(group.description || "");
+        const $label = $("<label>").append($("<span>").text("Relationship description")).append($text);
+        return $("<form>").addClass("links-description")
+            .append($label)
+            .append($("<p>").attr("id", "relationship-description-hint").addClass("muted")
+                .text("Explain how these error classes are related."))
+            .append($("<button>").attr("type", "submit").text("Save"))
+            .on("submit", (event) => {
+                event.preventDefault();
+                this._run($panel, () => this._api.setRelationshipDescription(group.id, $text.val()));
+            });
+    }
+
+    /**
+     * @param {Array<Object>} members all linked error classes, independent of list filters
+     * @param {number} selectedId the error class currently displayed
+     * @returns {jQuery} the member navigation
+     */
+    _memberList(members, selectedId) {
+        const $list = $("<ul>").addClass("linked-classes");
+        members.forEach((member) => {
+            const url = new URL(window.location.href);
+            url.searchParams.set("class", String(member.id));
+            const $link = $("<a>").attr("href", url.href).text(`Error class #${member.id} — ${member.exemplar_hint || "(no hint)"}`)
+                .on("click", (event) => {
+                    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button !== 0) return;
+                    event.preventDefault();
+                    this._onSelect(member.id);
+                });
+            const $item = $("<li>").append($link);
+            if (member.id === selectedId) {
+                $link.attr("aria-current", "true");
+                $item.append($("<span>").addClass("muted").text(" (this error class)"));
+            }
+            if (member.triage.archived) $item.append($("<span>").addClass("badge archived").text("Archived"));
+            $list.append($item);
+        });
+        return $list;
+    }
+
+    /**
+     * @param {number} classId the error class being linked
+     * @param {jQuery} $panel the panel owning request state
+     * @returns {jQuery} the target error class input and linking action
+     */
+    _linkForm(classId, $panel) {
+        const $input = $("<input>").attr({ type: "number", min: 1, step: 1, required: true });
+        return $("<form>").addClass("link-class-form")
+            .append($("<label>").text("Error class # ").append($input))
+            .append($("<button>").attr("type", "submit").text("Link"))
+            .on("submit", (event) => {
+                event.preventDefault();
+                const targetId = Number($input.val());
+                if (!Number.isSafeInteger(targetId) || targetId <= 0) {
+                    $panel.find(".links-status").text("Enter a valid error class number.");
+                    return;
+                }
+                this._run($panel, () => this._api.linkClasses(classId, targetId));
+            });
+    }
+
+    /**
+     * @param {jQuery} $panel the panel whose controls and draft are retained on failure
+     * @param {function(): Promise<Object>} action the relationship change to submit
+     */
+    _run($panel, action) {
+        if ($panel.data("busy")) return;
+        $panel.data("busy", true).find("input, textarea, button").prop("disabled", true);
+        $panel.find(".links-status").text("");
+        action().then(
+            () => {
+                $panel.data("busy", false).find("input, textarea, button").prop("disabled", false);
+                this._onChanged();
+            },
+            (error) => {
+                $panel.data("busy", false).find("input, textarea, button").prop("disabled", false);
+                $panel.find(".links-status").text(error.responseJSON?.error || "Could not update links. Please try again.");
+            }
+        );
+    }
+}
+
+/** Renders the details of a selected error class. */
 class ClassDetailView {
     /**
      * @param {jQuery} $pane the pane to render into
      * @param {ApiClient} api the client used to load issue drafts and record modifications
      * @param {function(string): void} onReportOpen invoked with the report id when a member is opened
      * @param {function(): void} onClassChanged invoked when the displayed class was modified
+     * @param {function(number): void} onClassSelect invoked when a linked error class is selected
      */
-    constructor($pane, api, onReportOpen, onClassChanged) {
+    constructor($pane, api, onReportOpen, onClassChanged, onClassSelect) {
         this._$pane = $pane;
         this._api = api;
         this._onReportOpen = onReportOpen;
         this._triagePanel = new TriagePanel(api, onClassChanged);
         this._composer = new InsightComposer(api, onClassChanged);
+        this._linksPanel = new ClassLinksPanel(api, onClassChanged, onClassSelect);
     }
 
     /**
@@ -424,11 +645,20 @@ class ClassDetailView {
         this._$pane.empty();
         this._$pane
             .append(this._buildHeader(detail))
+            .append(this._buildSection("Links", this._linksPanel.render(detail)))
             .append(this._buildInsightsSection(detail))
             .append(this._buildSection(
-                detail.manually_created ? "Class description" : "Fingerprint signature",
+                detail.manually_created ? "Error class description" : "Fingerprint signature",
                 $("<pre>").addClass("code-block").text(detail.signature)))
             .append(this._buildMembersSection(detail.members));
+    }
+
+    /**
+     * Replaces the details with a loading, empty-selection, or error message.
+     * @param {string} message the message to display
+     */
+    showMessage(message) {
+        this._$pane.empty().append($("<p>").addClass("empty").text(message));
     }
 
     /**
@@ -437,7 +667,7 @@ class ClassDetailView {
      */
     _buildHeader(detail) {
         const $meta = $("<div>").addClass("detail-meta")
-            .append($("<span>").text(`class #${detail.id}`))
+            .append($("<span>").text(`error class #${detail.id}`))
             .append($("<span>").text(`first seen ${Formats.date(detail.first_seen_at)}`))
             .append($("<span>").text(`last seen ${Formats.date(detail.last_seen_at)}`));
         if (detail.manually_created) {
@@ -690,27 +920,74 @@ class VersionFilter {
     }
 }
 
+/** Synchronizes the selected equivalence class with the URL and browser history. */
+class ClassSelectionLocation {
+    /**
+     * @param {function(?number): void} onSelect invoked with the class id, or null for no selection
+     */
+    constructor(onSelect) {
+        this._onSelect = onSelect;
+    }
+
+    /** Restores the selection on startup and on Back/Forward navigation. */
+    start() {
+        window.addEventListener("popstate", () => this._onSelect(this._selectedClassId()));
+        this._onSelect(this._selectedClassId());
+    }
+
+    /**
+     * Records and opens a selection without reloading the document.
+     * @param {number} classId the id of the selected class
+     */
+    select(classId) {
+        // preserve the mount path and unrelated URL state
+        if (classId !== this._selectedClassId()) {
+            const url = new URL(window.location.href);
+            url.searchParams.set("class", String(classId));
+            window.history.pushState(null, "", url);
+        }
+
+        // display the selection even when the same item is selected again
+        this._onSelect(classId);
+    }
+
+    /** @returns {?number} the valid class id in the URL, or null if absent or malformed */
+    _selectedClassId() {
+        const value = new URL(window.location.href).searchParams.get("class");
+        if (value === null || !/^[1-9]\d*$/.test(value)) return null;
+        const classId = Number(value);
+        return Number.isSafeInteger(classId) ? classId : null;
+    }
+}
+
 /** Wires the views together and drives data loading. */
 class App {
     constructor() {
         this._api = new ApiClient();
         this._overlay = new ReportOverlay($("#report-overlay"));
-        this._listView = new ClassListView($("#class-rows"), $("#list-empty"), $("#class-count"), (classId) => this._selectClass(classId));
+        this._selectionLocation = new ClassSelectionLocation((classId) => this._selectClass(classId));
+        this._listView = new ClassListView($("#class-rows"), $("#list-empty"), $("#class-count"), (classId) => this._selectionLocation.select(classId));
         this._detailView = new ClassDetailView(
             $("#detail-pane"),
             this._api,
             (reportId) => this._openReport(reportId),
-            () => this._refreshSelectedClass()
+            () => this._refreshSelectedClass(),
+            (classId) => this._selectionLocation.select(classId)
         );
         this._$windowDays = $("#window-days");
+        this._$includeArchived = $("#include-archived");
         this._versionFilter = new VersionFilter($("#version-filter"), this._api);
         this._selectedClassId = null;
+        this._selectionRequest = 0;
+        this._listRequest = 0;
     }
 
     /** Starts the application. */
     start() {
         this._$windowDays.on("change", () => this._loadWindow());
         $("#version-filter").on("change", () => this._loadClasses());
+        this._$includeArchived.on("change", () => this._loadClasses());
+        this._selectionLocation.start();
         this._loadWindow();
     }
 
@@ -719,14 +996,18 @@ class App {
         this._versionFilter.load(this._days()).always(() => this._loadClasses());
     }
 
-    /** Loads and renders the class list for the selected time window and version. */
+    /** Loads and renders the class list for the current time, version, and archive filters. */
     _loadClasses() {
-        this._api.listClasses(this._days(), this._versionFilter.selected())
+        const request = ++this._listRequest;
+        this._api.listClasses(this._days(), this._versionFilter.selected(), this._$includeArchived.prop("checked"))
             .then((overviews) => {
+                if (request !== this._listRequest) return;
                 this._listView.render(overviews);
                 if (this._selectedClassId !== null) this._listView.markSelected(this._selectedClassId);
             })
-            .catch(() => this._listView.render([]));
+            .catch(() => {
+                if (request === this._listRequest) this._listView.render([]);
+            });
     }
 
     /** @returns {number} the selected time window in days */
@@ -736,12 +1017,32 @@ class App {
 
     /**
      * Loads and renders the details of the given class.
-     * @param {number} classId the id of the selected class
+     * @param {?number} classId the id of the selected class, or null to clear the selection
      */
     _selectClass(classId) {
+        // invalidate earlier detail requests and clear the previous selection's content
+        const request = ++this._selectionRequest;
         this._selectedClassId = classId;
         this._listView.markSelected(classId);
-        this._api.getClass(classId).then((detail) => this._detailView.render(detail));
+        this._overlay.hide();
+        if (classId === null) {
+            this._detailView.showMessage("Select an error class to inspect its signature, insights, and member reports.");
+            return;
+        }
+
+        // load the class directly, including classes outside the current list filters
+        this._detailView.showMessage(`Loading error class #${classId}…`);
+        this._api.getClass(classId).then(
+            (detail) => {
+                if (request === this._selectionRequest) this._detailView.render(detail);
+            },
+            (error) => {
+                if (request !== this._selectionRequest) return;
+                this._detailView.showMessage(error.status === 404
+                    ? `Error class #${classId} was not found. Select another error class from the list.`
+                    : `Could not load error class #${classId}. Refresh the page or select it again to retry.`);
+            }
+        );
     }
 
     /** Reloads the currently selected class and the list, reflecting modifications made to the class. */

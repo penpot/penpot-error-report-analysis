@@ -6,7 +6,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from error_analysis.mcp.tools_base import Tool, ToolCallError
-from error_analysis.persistence.records import ClassOverview, EquivalenceClassRecord, Severity
+from error_analysis.persistence.records import ClassOverview, Severity
 from error_analysis.persistence.repository import AnalysisRepository
 from error_analysis.serialization import JsonSerializer
 
@@ -235,8 +235,8 @@ class GetEquivalenceClassTool(Tool):
 
     def apply(self, class_id: int, member_limit: int = 20) -> str:
         """
-        Retrieves an equivalence class, including its fingerprint signature, stored insights,
-        and the ids of its most recent member reports.
+        Retrieves an equivalence class, including its fingerprint signature, triage, stored insights,
+        the ids of its most recent member reports, and any linked classes with their shared relationship description.
 
         :param class_id: the id of the equivalence class
         :param member_limit: the maximum number of recent member report ids to include
@@ -253,6 +253,7 @@ class GetEquivalenceClassTool(Tool):
         return self._to_json(
             {
                 **JsonSerializer.equivalence_class(record),
+                "group": JsonSerializer.class_group(self._context.repository.get_class_group(class_id)),
                 "recent_members": [
                     {"report_id": str(report_id), "created_at": created_at.isoformat()} for report_id, created_at in members
                 ],
@@ -315,100 +316,6 @@ class StoreInsightTool(Tool):
         return self._to_json(JsonSerializer.insight(insight))
 
 
-class _ClassCurationTool(Tool):
-    """
-    The base of the tools curating the composition of equivalence classes.
-    """
-
-    def _move_reports(self, report_ids: list[str], target_class_id: int) -> dict[str, object]:
-        """
-        Moves the given reports to the given equivalence class.
-
-        :param report_ids: the ids (UUIDs) of the reports to move
-        :param target_class_id: the id of the equivalence class the reports are to belong to
-        :return: the JSON-compatible summary of the move
-        :raises ToolCallError: if an id is malformed, the class does not exist, or a report is not
-            associated with any class; in these cases, no report is moved
-        """
-        try:
-            move = self._context.repository.move_reports([self._parse_uuid(report_id) for report_id in report_ids], target_class_id)
-        except KeyError as e:
-            raise ToolCallError(str(e.args[0])) from e
-        return {
-            "target_class_id": move.target_class.id,
-            "moved_report_ids": [str(report_id) for report_id in move.moved_report_ids],
-            "already_in_target_class": [str(report_id) for report_id in move.retained_report_ids],
-            "source_class_ids": list(move.source_class_ids),
-            "emptied_class_ids": list(move.emptied_class_ids),
-        }
-
-
-class CreateEquivalenceClassTool(_ClassCurationTool):
-    """
-    Creates a manually curated equivalence class.
-    """
-
-    def apply(self, hint: str, description: str = "", report_ids: list[str] | None = None) -> str:
-        """
-        Creates a new equivalence class that is not derived from a fingerprint and moves the given reports
-        into it. Use this to split reports that the fingerprint algorithm grouped together although they
-        pertain to different defects; to merge classes, move the reports of one class into another via
-        move_reports instead.
-        Note that classification keeps following the fingerprints: it never assigns reports to a manually
-        created class, so later reports of the same kind arrive in the class the given reports were taken
-        from, and moving them here is to be repeated.
-
-        :param hint: the hint characterizing the class, displayed wherever classes are listed
-        :param description: the description of what unites the class, taking the place of the fingerprint
-            signature that an automatically created class carries
-        :param report_ids: the ids (UUIDs) of the reports to move into the new class
-        :return: a JSON object describing the created class and the reports moved into it
-        """
-        # create the class, which is empty at first
-        record = self._context.repository.create_manual_class(hint=hint, signature=description)
-
-        # populate it with the given reports
-        result: dict[str, object] = {"equivalence_class": JsonSerializer.equivalence_class(record)}
-        if report_ids:
-            result["move"] = self._move_reports(report_ids, record.id)
-            result["equivalence_class"] = JsonSerializer.equivalence_class(self._reloaded(record.id))
-        return self._to_json(result)
-
-    def _reloaded(self, class_id: int) -> EquivalenceClassRecord:
-        """
-        :param class_id: the id of the equivalence class
-        :return: the class as recorded after the move, whose seen instants cover the moved reports
-        :raises ToolCallError: if the class no longer exists
-        """
-        record = self._context.repository.get_class(class_id)
-        if record is None:
-            raise ToolCallError(f"No equivalence class with id {class_id} exists")
-        return record
-
-
-class MoveReportsTool(_ClassCurationTool):
-    """
-    Moves error reports between equivalence classes.
-    """
-
-    def apply(self, report_ids: list[str], target_class_id: int) -> str:
-        """
-        Moves the given error reports to the given equivalence class, taking them out of the classes they
-        belong to so far. Use this to correct the classification: to merge two classes that pertain to the
-        same defect (moving all member reports of one class into the other, which leaves the source class
-        empty), or to move individual reports that were grouped with an unrelated defect. Reports already
-        belonging to the target class are left alone; if any of the given reports is not classified at all,
-        no report is moved.
-        Note that classification keeps following the fingerprints: later reports of the moved kind arrive
-        in the class they were taken from, so the move is to be repeated for them.
-
-        :param report_ids: the ids (UUIDs) of the reports to move
-        :param target_class_id: the id of the equivalence class the reports are to belong to
-        :return: a JSON object describing the move, including the source classes left without members
-        """
-        return self._to_json(self._move_reports(report_ids, target_class_id))
-
-
 class SetClassTriageTool(Tool):
     """
     Records the triage state of an equivalence class.
@@ -421,10 +328,11 @@ class SetClassTriageTool(Tool):
         issue_number: int | None = None,
         pr_number: int | None = None,
         fixed: bool | None = None,
+        assignee: str | None = None,
     ) -> str:
         """
         Records the triage state of an equivalence class: the assessed severity of the underlying defect,
-        the numbers of the GitHub issue and the pull request addressing it, and whether it is fixed.
+        the linked GitHub issue and pull request, whether it is fixed, and who is handling it.
         Only the arguments you pass take effect; the state recorded so far is retained otherwise.
 
         :param class_id: the id of the equivalence class
@@ -436,6 +344,8 @@ class SetClassTriageTool(Tool):
             recorded number
         :param fixed: whether the underlying defect has been fixed; note that the reports of a fixed defect
             keep appearing in time windows that precede the fix
+        :param assignee: the person or team handling the defect; omit or pass null to retain the current
+            assignment, or pass an empty string to clear it
         :return: a JSON object describing the class with its updated triage state
         """
         # validate the referenced class
@@ -453,5 +363,69 @@ class SetClassTriageTool(Tool):
             triage = replace(triage, pr_number=pr_number or None)
         if fixed is not None:
             triage = replace(triage, fixed=fixed)
+        if assignee is not None:
+            triage = replace(triage, assignee=assignee)
 
         return self._to_json(JsonSerializer.equivalence_class(self._context.repository.set_triage(class_id, triage)))
+
+
+class LinkErrorClassesTool(Tool):
+    """
+    Links related equivalence classes without moving reports or changing triage.
+    """
+
+    def apply(self, class_id: int, other_class_id: int, description: str | None = None) -> str:
+        """
+        Links semantically related equivalence classes, such as errors with a shared root cause, without
+        moving reports or changing triage. Existing groups are combined; already linked classes
+        are unchanged. Conflicting non-empty group descriptions must first be reconciled with
+        set_relationship_description.
+
+        :param class_id: the first equivalence class number
+        :param other_class_id: the other equivalence class number; must differ from class_id
+        :param description: optional relationship explanation, used only if neither existing group
+            has one; keep it concise, typically no longer than 500 characters, but use more when needed
+        :return: the group identifier, retained description, and all member equivalence classes
+        """
+        # apply the same atomic relationship rules as the dashboard
+        group = self._context.repository.link_classes(class_id, other_class_id, description)
+        return self._to_json(JsonSerializer.class_group(group))
+
+
+class UnlinkErrorClassTool(Tool):
+    """
+    Removes an equivalence class from its semantic relationship.
+    """
+
+    def apply(self, class_id: int, confirm_description_removal: bool = False) -> str:
+        """
+        Removes an equivalence class from its group, leaving the other members linked.
+        Reports, insights, and triage remain unchanged.
+
+        :param class_id: the equivalence class number to unlink
+        :param confirm_description_removal: pass true only after the user confirms that unlinking
+            the last member may delete its relationship description
+        :return: the unlinked equivalence class number with a null group
+        """
+        # require explicit confirmation before discarding a last member's description
+        self._context.repository.unlink_class(class_id, confirm_description_removal=confirm_description_removal)
+        return self._to_json({"class_id": class_id, "group": None})
+
+
+class SetRelationshipDescriptionTool(Tool):
+    """
+    Updates the description shared by linked equivalence classes.
+    """
+
+    def apply(self, group_id: int, description: str | None) -> str:
+        """
+        Replaces the shared explanation of how a group's equivalence classes are semantically related.
+
+        :param group_id: the group identifier returned in equivalence class details or by link_error_classes
+        :param description: the relationship explanation; empty text or null clears it. Keep it concise,
+            typically no longer than 500 characters, but use more when needed
+        :return: the group identifier, updated description, and all member equivalence classes
+        """
+        # update the shared relationship description
+        group = self._context.repository.set_group_description(group_id, description)
+        return self._to_json(JsonSerializer.class_group(group))
